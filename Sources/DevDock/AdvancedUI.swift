@@ -1,69 +1,136 @@
 import SwiftUI
 import AppKit
 
-// MARK: - 统一设计系统（OrbStack / Linear / Raycast 风格）
+enum ThemeMode: String, CaseIterable {
+    case system = "系统", light = "浅色", dark = "深色", black = "纯黑"
+    var appearance: NSAppearance? {
+        self == .system ? nil : NSAppearance(named: self == .light ? .aqua : .darkAqua)
+    }
+}
+
+enum Seed: String, CaseIterable {
+    case automatic = "默认", blue = "蓝色", orange = "暖橙", system = "系统色"
+}
+
+// FlClash roles. Keep text emphasis separate from the brighter chart and icon fill.
 enum ModernTheme {
-    // 品牌强调色（克制高对比靛蓝）
-    static let primary = adaptive(0x4F46E5, 0x818CF8)
-    static let primaryHover = adaptive(0x4338CA, 0x6366F1)
-    static let primarySoft = adaptive(0xEEF2FF, 0x1E2238)
+    static let primary = adaptive(0x005DBD, 0xFF9A49, orange: 0x934600, blue: 0xA1CCFF, role: .ink)
+    static let accent = adaptive(0x007AFF, 0xFF9A49, orange: 0xD46600, blue: 0x83BBFF, role: .icon)
+    static let primarySoft = adaptive(0xE3EBFA, 0x3E3126, orange: 0xFFE6D1, blue: 0x263A50, role: .soft)
+    static let fill = adaptive(0x0065D2, 0xFF9A49, orange: 0xA44C00, blue: 0xA1CCFF, role: .ink)
+    static let onFill = adaptive(0xFFFFFF, 0x321600, blue: 0x002E54, role: .onInk)
 
-    // 运行 / 就绪（翡翠绿）
-    static let success = adaptive(0x059669, 0x34D399)
-    static let successBg = adaptive(0xECFDF5, 0x0D2820)
+    static let success = adaptive(0x004E11, 0x94F990)
+    static let successBg = adaptive(0x94F990, 0x005313)
+    static let warning = adaptive(0x80510B, 0xFFDFA3)
+    static let warningBg = adaptive(0xFFDFAB, 0x644000)
+    static let danger = adaptive(0x9C2929, 0xFFB4AB)
+    static let dangerBg = adaptive(0xFFDAD6, 0x7D2421)
+    static let sidebar = adaptive(0xE4E2E4, 0x211D1A, orange: 0xEAE1D9, blue: 0x191D25)
+    static let selected = adaptive(0xD4D2D5, 0x322D2A, orange: 0xDAD1CA, blue: 0x2D3543)
+    static let background = adaptive(0xEFEDF0, 0x171310, orange: 0xF4EEE9, blue: 0x10141A, black: 0)
+    static let surface = adaptive(0xFCF8F9, 0x292522, orange: 0xFFFAF6, blue: 0x202630)
+    static let surfaceSubtle = adaptive(0xEFEDF0, 0x37322F, orange: 0xF4EEE9, blue: 0x2C3340)
+    static let surfaceHover = adaptive(0xE4E2E4, 0x443F3C, orange: 0xEAE1D9, blue: 0x384150)
+    static let border = adaptive(0xD5D2D6, 0x4C423B, orange: 0xDED0C4, blue: 0x465261)
+    static let textPrimary = adaptive(0x181C23, 0xFFF4EF, orange: 0x291B10, blue: 0xEEF4FF)
+    static let textSecondary = adaptive(0x404657, 0xDFC4B5, orange: 0x5C4435, blue: 0xC2D1E4)
+    static let textTertiary = adaptive(0x626978, 0xC6B0A3, orange: 0x706256, blue: 0xACBDD3)
 
-    // 警告 / 未就绪 / 端口冲突（琥珀色）
-    static let warning = adaptive(0xD97706, 0xFBBF24)
-    static let warningBg = adaptive(0xFFFBEB, 0x2A200C)
+    enum AccentRole { case ink, onInk, icon, soft, neutral }
 
-    // 危险 / 失败（绯红色）
-    static let danger = adaptive(0xDC2626, 0xF87171)
-    static let dangerBg = adaptive(0xFEF2F2, 0x2C1418)
+    // Derive readable accent pairs from the current macOS accent, including very
+    // light seeds such as yellow. Semantic status colors remain independent.
+    private static func systemColor(base: NSColor, dark: Bool, role: AccentRole) -> NSColor {
+        guard let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) else { return base }
+        let ink: NSColor = dark ? .white : .black
+        let paper: NSColor = dark ? .black : .white
+        switch role {
+        case .neutral: return base.blended(withFraction: 0.045, of: accent) ?? base
+        case .onInk: return paper
+        case .soft: return paper.blended(withFraction: dark ? 0.21 : 0.10, of: accent) ?? base
+        case .icon, .ink:
+            func linear(_ n: CGFloat) -> CGFloat { n < 0.04045 ? n / 12.92 : pow((n + 0.055) / 1.055, 2.4) }
+            for step in 0...20 {
+                guard let c = accent.blended(withFraction: CGFloat(step) / 20, of: ink)?.usingColorSpace(.sRGB) else { continue }
+                let luminance = 0.2126 * linear(c.redComponent) + 0.7152 * linear(c.greenComponent) + 0.0722 * linear(c.blueComponent)
+                if dark ? luminance >= (role == .ink ? 0.58 : 0.39) : luminance <= (role == .ink ? 0.11 : 0.25) { return c }
+            }
+            return ink
+        }
+    }
 
-    // 表面层级
-    static let sidebar = adaptive(0xF1F3F6, 0x14161A)
-    static let background = adaptive(0xF7F8FA, 0x101114)
-    static let surface = adaptive(0xFFFFFF, 0x181A20)
-    static let surfaceSubtle = adaptive(0xF2F4F7, 0x1F222A)
-    static let surfaceHover = adaptive(0xEBEEF3, 0x252932)
-    static let codeBg = adaptive(0xEFF1F5, 0x21242D)
-
-    // 终端日志区
-    static let terminalBg = adaptive(0xF9FAFC, 0x0C0E12)
-    static let terminalHeader = adaptive(0xF1F3F7, 0x14171E)
-    static let terminalGutter = adaptive(0xF3F5F8, 0x101319)
-
-    // 边框（1px 精细分割）
-    static let border = adaptive(0xE3E6EC, 0x252831)
-    static let borderStrong = adaptive(0xCFD4DE, 0x343846)
-
-    // 文本层级
-    static let textPrimary = adaptive(0x111827, 0xF3F4F6)
-    static let textSecondary = adaptive(0x4B5563, 0x9CA3AF)
-    static let textTertiary = adaptive(0x858E9D, 0x6B7280)
-
-    static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
+    static func adaptive(_ light: UInt32, _ dark: UInt32, orange: UInt32? = nil,
+                         blue: UInt32? = nil, black: UInt32? = nil, role: AccentRole = .neutral) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(
-                srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
-                green: CGFloat((rgb >> 8) & 0xFF) / 255,
-                blue: CGFloat(rgb & 0xFF) / 255,
-                alpha: 1
-            )
+            let defaults = UserDefaults.standard
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let seed = defaults.string(forKey: "seed")
+            let rgb: UInt32
+            if isDark, let black, defaults.string(forKey: "theme") == ThemeMode.black.rawValue { rgb = black }
+            else if isDark { rgb = seed == Seed.blue.rawValue ? blue ?? dark : dark }
+            else { rgb = seed == Seed.orange.rawValue ? orange ?? light : light }
+            let base = NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            if seed == Seed.system.rawValue, rgb != 0, orange != nil || blue != nil {
+                return systemColor(base: base, dark: isDark, role: role)
+            }
+            return base
         })
     }
 
     static func abbreviatedPath(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") {
-            return "~" + path.dropFirst(home.count)
-        }
-        return path
+        (path as NSString).abbreviatingWithTildeInPath
     }
 }
 
+struct DockLayout: Equatable {
+    let size: CGSize
+    var collapsed = false
+    var phone: Bool { size.width <= 600 }
+    var expanded: Bool { size.width > 840 && !collapsed }
+    var rail: CGFloat { phone ? 0 : expanded ? AppConfiguration.sidebarWidth : 68 }
+    var margin: CGFloat { phone ? 16 : size.width > 1200 ? 28 : 20 }
+    var available: CGFloat { size.width - rail - 2 * margin }
+    var columns: Int { available < 640 ? 1 : available < 860 ? 2 : 4 }
+    var compact: Bool { columns == 4 && (available < 1040 || size.height < 824) }
+    var gap: CGFloat { phone ? 8 : compact || columns < 4 ? 12 : 16 }
+    var maxWidth: CGFloat { columns == 1 ? 560 : 1450 }
+    var cardRadius: CGFloat { phone ? 34 : 32 }
+    var insetRadius: CGFloat { phone ? 22 : 20 }
+    var h: CGFloat { phone || compact ? 20 : 22 }
+    var v: CGFloat { phone ? 18 : compact ? 16 : 20 }
+    var heading: Font { .system(size: phone ? 15 : 13, weight: .semibold) }
+    var numberSize: CGFloat { phone ? 28 : compact ? 34 : 40 }
+}
+private struct LayoutKey: EnvironmentKey {
+    static let defaultValue = DockLayout(size: CGSize(width: 1220, height: 840))
+}
+extension EnvironmentValues {
+    var dockLayout: DockLayout {
+        get { self[LayoutKey.self] }
+        set { self[LayoutKey.self] = newValue }
+    }
+}
+
+struct DockCard<Content: View>: View {
+    var padded = true
+    @ViewBuilder let content: () -> Content
+    @Environment(\.dockLayout) private var layout
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: layout.cardRadius, style: .continuous)
+        content()
+            .padding(.horizontal, padded ? layout.h : 0)
+            .padding(.vertical, padded ? layout.v : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ModernTheme.surface)
+            .clipShape(shape)
+            .background(shape.fill(ModernTheme.surface)
+                .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.05), radius: 1, y: 1)
+                .shadow(color: .black.opacity(scheme == .dark ? 0.38 : 0.077), radius: scheme == .dark ? 12 : 10, y: 6))
+    }
+}
 // MARK: - 状态语义映射
 struct StatusVisual {
     let text: String
@@ -83,7 +150,7 @@ struct StatusVisual {
             return StatusVisual(text: status, color: ModernTheme.warning, background: ModernTheme.warningBg, icon: "exclamationmark.circle.fill", isRunning: status == "部分服务未就绪", isBusy: false)
         case "启动失败", "需要关注":
             return StatusVisual(text: status, color: ModernTheme.danger, background: ModernTheme.dangerBg, icon: "exclamationmark.triangle.fill", isRunning: status == "需要关注", isBusy: false)
-        case "已停止":
+        case "已停止", "未添加":
             return StatusVisual(text: status, color: ModernTheme.textTertiary, background: ModernTheme.surfaceSubtle, icon: "circle", isRunning: false, isBusy: false)
         default:
             return StatusVisual(text: status, color: ModernTheme.primary, background: ModernTheme.primarySoft, icon: "arrow.triangle.2.circlepath", isRunning: false, isBusy: true)
@@ -106,832 +173,217 @@ struct StatusVisual {
     }
 }
 
-// MARK: - 原生毛玻璃材质背景
-struct VisualEffectSurface: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .sidebar
-    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = .followsWindowActiveState
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
+struct PressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(enabled ? (configuration.isPressed ? 0.76 : 1) : 0.48)
+            .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
+            .overlay { if focused { RoundedRectangle(cornerRadius: 14).strokeBorder(ModernTheme.primary, lineWidth: 2) } }
+            .animation(reduced ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
 
-// MARK: - 现代化按钮样式
 struct ModernButtonStyle: ButtonStyle {
     var variant: Variant = .primary
     var size: Size = .medium
     var fullWidth = false
+    enum Variant { case primary, secondary, ghost, danger }
+    enum Size { case xs, small, medium, large }
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.isEnabled) private var enabled
 
-    enum Variant {
-        case primary, secondary, ghost, danger
+    func foregroundColor(isPressed: Bool) -> Color {
+        let base: Color
+        switch variant {
+        case .primary: base = ModernTheme.onFill
+        case .danger: base = ModernTheme.danger
+        case .secondary: base = ModernTheme.primary
+        case .ghost: base = ModernTheme.textSecondary
+        }
+        return isPressed ? base.opacity(0.8) : base
     }
 
-    enum Size {
-        case xs, small, medium, large
-
-        var height: CGFloat {
-            switch self {
-            case .xs: return 24
-            case .small: return 28
-            case .medium: return 34
-            case .large: return 40
-            }
-        }
-
-        var fontSize: CGFloat {
-            switch self {
-            case .xs: return 11
-            case .small: return 12
-            case .medium: return 13
-            case .large: return 14
-            }
-        }
-
-        var horizontalPadding: CGFloat {
-            switch self {
-            case .xs: return 8
-            case .small: return 11
-            case .medium: return 14
-            case .large: return 18
-            }
-        }
-
-        var cornerRadius: CGFloat {
-            switch self {
-            case .xs: return 6
-            case .small: return 7
-            case .medium, .large: return 8
-            }
+    private var fill: Color {
+        switch variant {
+        case .primary: return ModernTheme.fill
+        case .secondary: return ModernTheme.primarySoft
+        case .danger: return ModernTheme.dangerBg
+        case .ghost: return .clear
         }
     }
 
     func makeBody(configuration: Configuration) -> some View {
-        ButtonChrome(style: self, configuration: configuration)
-    }
-
-    func foregroundColor(isPressed: Bool) -> Color {
-        let color: Color
-        switch variant {
-        case .primary, .danger: color = .white
-        case .secondary: color = ModernTheme.textPrimary
-        case .ghost: color = ModernTheme.textSecondary
-        }
-        return isPressed ? color.opacity(0.8) : color
-    }
-
-    private struct ButtonChrome: View {
-        let style: ModernButtonStyle
-        let configuration: ModernButtonStyle.Configuration
-        @Environment(\.isEnabled) private var isEnabled
-        @ViewState private var hovered = false
-
-        var body: some View {
-            let radius = style.size.cornerRadius
-            configuration.label
-                .font(.system(size: style.size.fontSize, weight: .medium))
-                .foregroundStyle(style.foregroundColor(isPressed: configuration.isPressed))
-                .padding(.horizontal, style.size.horizontalPadding)
-                .frame(maxWidth: style.fullWidth ? .infinity : nil)
-                .frame(height: style.size.height)
-                .background(fillColor, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(borderColor, lineWidth: 1)
-                }
-                .opacity(isEnabled ? 1.0 : 0.45)
-                .scaleEffect(configuration.isPressed && isEnabled ? 0.98 : 1.0)
-                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-                .animation(.easeOut(duration: 0.12), value: hovered)
-                .onHover { hovered = $0 }
-        }
-
-        private var fillColor: Color {
-            if configuration.isPressed {
-                switch style.variant {
-                case .primary: return ModernTheme.primaryHover
-                case .danger: return ModernTheme.danger.opacity(0.88)
-                case .secondary: return ModernTheme.surfaceHover
-                case .ghost: return ModernTheme.surfaceHover
-                }
-            }
-            if hovered && isEnabled {
-                switch style.variant {
-                case .primary: return ModernTheme.primaryHover
-                case .danger: return ModernTheme.danger.opacity(0.92)
-                case .secondary: return ModernTheme.surfaceSubtle
-                case .ghost: return ModernTheme.surfaceSubtle
-                }
-            }
-            switch style.variant {
-            case .primary: return ModernTheme.primary
-            case .danger: return ModernTheme.danger
-            case .secondary: return ModernTheme.surface
-            case .ghost: return Color.clear
-            }
-        }
-
-        private var borderColor: Color {
-            switch style.variant {
-            case .primary: return Color.white.opacity(0.14)
-            case .danger: return Color.white.opacity(0.14)
-            case .secondary: return hovered && isEnabled ? ModernTheme.borderStrong : ModernTheme.border
-            case .ghost: return Color.clear
-            }
-        }
+        configuration.label.font(.system(size: size == .xs ? 12 : size == .small ? 13 : 15, weight: .semibold))
+            .lineLimit(1)
+            .foregroundStyle(foregroundColor(isPressed: configuration.isPressed))
+            .padding(.horizontal, size == .xs ? 10 : 15)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .frame(height: size == .xs ? 32 : size == .small ? 36 : 44)
+            .background(fill, in: Capsule())
+            .overlay { if focused { Capsule().strokeBorder(ModernTheme.primary, lineWidth: 2) } }
+            .contentShape(Capsule())
+            .opacity(enabled ? 1 : 0.5)
+            .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
+            .animation(reduced ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
 
-// MARK: - 悬停微交互图标按钮
 struct IconActionButton: View {
     let icon: String
     var title: String? = nil
-    var isActive: Bool = false
-    var size: CGFloat = 28
+    var isActive = false
+    var size: CGFloat = 44
     var helpText: String = ""
     let action: () -> Void
-
-    @Environment(\.isEnabled) private var isEnabled
     @ViewState private var hovered = false
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .medium))
-                if let title {
-                    Text(title)
-                        .font(.system(size: 12, weight: .medium))
-                }
+                Image(systemName: icon).font(.system(size: size >= 40 ? 18 : 15, weight: .medium))
+                if let title { Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1) }
             }
-            .foregroundStyle(isActive ? ModernTheme.primary : (hovered ? ModernTheme.textPrimary : ModernTheme.textSecondary))
-            .padding(.horizontal, title == nil ? 0 : 9)
-            .frame(minWidth: size, minHeight: size)
-            .background(
-                isActive ? ModernTheme.primarySoft : (hovered && isEnabled ? ModernTheme.surfaceHover : Color.clear),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .overlay {
-                if isActive {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(ModernTheme.primary.opacity(0.25), lineWidth: 1)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .padding(.horizontal, title == nil ? 0 : 12)
+            .frame(minWidth: max(size, 32), minHeight: max(size, 32))
+            .foregroundStyle(isActive ? ModernTheme.primary : ModernTheme.textSecondary)
+            .background(isActive ? ModernTheme.primarySoft : hovered ? ModernTheme.surfaceHover : .clear, in: Capsule())
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .opacity(isEnabled ? 1 : 0.4)
+        .buttonStyle(PressStyle())
         .help(helpText)
-        .accessibilityLabel(helpText.isEmpty ? (title ?? icon) : helpText)
+        .accessibilityLabel(helpText.isEmpty ? title ?? icon : helpText)
         .onHover { hovered = $0 }
     }
 }
 
-// MARK: - 语义化状态胶囊
 struct StatusBadge: View {
     let visual: StatusVisual
-    var compact: Bool = false
-
+    var compact = false
     var body: some View {
         HStack(spacing: 5) {
-            if visual.isBusy {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.75)
-                    .frame(width: 10, height: 10)
-            } else {
-                Circle()
-                    .fill(visual.color)
-                    .frame(width: 6, height: 6)
-            }
-            Text(visual.text)
-                .font(.system(size: compact ? 10.5 : 11, weight: .medium))
-                .lineLimit(1)
+            if visual.isBusy { ProgressView().controlSize(.mini) }
+            else { Image(systemName: visual.icon).font(.system(size: 12)) }
+            Text(visual.text).font(.system(size: compact ? 11 : 12, weight: .semibold)).lineLimit(1)
         }
         .foregroundStyle(visual.color)
-        .padding(.horizontal, compact ? 7 : 9)
-        .padding(.vertical, compact ? 3 : 4)
-        .background(visual.background, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(visual.color.opacity(0.18), lineWidth: 1)
-        }
-        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(visual.background, in: Capsule()).help(visual.text)
     }
 }
 
-// MARK: - 项目图标组件
 struct ProjectIconView: View {
     let name: String
     var size: CGFloat = 40
 
-    private var info: (icon: String, gradient: [Color]) {
-        let lower = name.lowercased()
-        if lower.contains("football") || lower.contains("sport") || name.contains("球") {
-            return ("soccerball", [Color(hex: 0x10B981), Color(hex: 0x047857)])
-        } else if lower.contains("hospital") || name.contains("医院") || name.contains("医") {
-            return ("cross.case.fill", [Color(hex: 0xF43F5E), Color(hex: 0xBE123C)])
-        } else if lower.contains("game") || name.contains("游戏") || name.contains("君陌") {
-            return ("gamecontroller.fill", [Color(hex: 0x8B5CF6), Color(hex: 0x6D28D9)])
-        } else if lower.contains("web") || lower.contains("admin") || name.contains("网页") || name.contains("后台") {
-            return ("globe", [Color(hex: 0x0EA5E9), Color(hex: 0x0369A1)])
-        } else if lower.contains("api") || lower.contains("server") || lower.contains("go") {
-            return ("server.rack", [Color(hex: 0xF59E0B), Color(hex: 0xB45309)])
-        } else if name.contains("助手") || lower.contains("ai") || lower.contains("bot") {
-            return ("cpu.fill", [Color(hex: 0x6366F1), Color(hex: 0x4338CA)])
-        } else {
-            return ("terminal.fill", [Color(hex: 0x4F46E5), Color(hex: 0x3730A3)])
-        }
+    private var symbol: String {
+        let value = name.lowercased()
+        if value.contains("football") || value.contains("球") { return "soccerball" }
+        if value.contains("hospital") || value.contains("医") { return "cross.case.fill" }
+        if value.contains("game") || value.contains("游戏") { return "gamecontroller.fill" }
+        if value.contains("web") || value.contains("admin") { return "globe" }
+        if value.contains("api") || value.contains("server") { return "server.rack" }
+        if value.contains("助手") || value.contains("bot") { return "cpu" }
+        return "terminal"
     }
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: size * 0.48, weight: .medium))
+            .frame(width: size, height: size)
+            .foregroundStyle(ModernTheme.primary)
+            .background(ModernTheme.primarySoft, in: RoundedRectangle(cornerRadius: size * 0.38, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+struct DockSwitch: ToggleStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack {
+                configuration.label
+                Spacer(minLength: 8)
+                Capsule().fill(configuration.isOn ? ModernTheme.fill : ModernTheme.surfaceHover)
+                    .frame(width: 52, height: 32)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle().fill(configuration.isOn ? ModernTheme.onFill : ModernTheme.textSecondary)
+                            .frame(width: 24, height: 24).padding(4)
+                    }
+                    .animation(reduced ? nil : .easeInOut(duration: 0.3), value: configuration.isOn)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle()).accessibilityValue(configuration.isOn ? "已开启" : "已关闭")
+    }
+}
+
+struct SegmentGroup<Option: Hashable>: View {
+    let options: [Option]
+    @Binding var selection: Option
+    var label: (Option) -> String
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let radius = round(size * 0.25)
-        ZStack {
-            LinearGradient(colors: info.gradient, startPoint: .topLeading, endPoint: .bottomTrailing)
-            Image(systemName: info.icon)
-                .font(.system(size: round(size * 0.43), weight: .semibold))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.14), radius: 1, y: 1)
+        HStack(spacing: 3) {
+            ForEach(options, id: \.self) { option in
+                let selected = option == selection
+                Button { selection = option } label: {
+                    HStack(spacing: 4) {
+                        if selected { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)) }
+                        Text(label(option)).lineLimit(1).minimumScaleFactor(0.82)
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(maxWidth: .infinity).frame(height: 40)
+                    .foregroundStyle(selected ? ModernTheme.onFill : ModernTheme.textSecondary)
+                    .background(selected ? ModernTheme.fill : ModernTheme.surfaceHover,
+                                in: RoundedRectangle(cornerRadius: selected ? 20 : 10, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityLabel(label(option)).accessibilityAddTraits(selected ? .isSelected : [])
+            }
         }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.32), .white.opacity(0.06)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-        }
-        .accessibilityHidden(true)
+        .clipShape(Capsule())
+        .animation(reduced ? nil : .easeInOut(duration: 0.24), value: selection)
     }
 }
-
-// MARK: - 无原生双焦点环的纯净输入框
-struct CleanTextField: NSViewRepresentable {
-    let placeholder: String
-    @Binding var text: String
-    @Binding var isFocused: Bool
-    var fontSize: CGFloat = 12.5
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
-        field.isBordered = false
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = .systemFont(ofSize: fontSize)
-        field.textColor = .labelColor
-        field.placeholderString = placeholder
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.usesSingleLineMode = true
-        field.cell?.wraps = false
-        field.cell?.isScrollable = true
-        field.delegate = context.coordinator
-        field.setAccessibilityLabel(placeholder)
-        return field
-    }
-
-    func updateNSView(_ nsView: NSTextField, context: Context) {
-        context.coordinator.parent = self
-        if nsView.stringValue != text {
-            nsView.stringValue = text
-        }
-        if nsView.placeholderString != placeholder {
-            nsView.placeholderString = placeholder
-        }
-        if isFocused, let window = nsView.window, window.firstResponder !== nsView.currentEditor() {
-            DispatchQueue.main.async {
-                if self.isFocused, nsView.window?.firstResponder !== nsView.currentEditor() {
-                    nsView.window?.makeFirstResponder(nsView)
-                }
-            }
-        }
-    }
-
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: CleanTextField
-
-        init(_ parent: CleanTextField) {
-            self.parent = parent
-        }
-
-        func controlTextDidChange(_ obj: Notification) {
-            guard let field = obj.object as? NSTextField else { return }
-            if parent.text != field.stringValue {
-                parent.text = field.stringValue
-            }
-        }
-
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            if !parent.isFocused { parent.isFocused = true }
-        }
-
-        func controlTextDidEndEditing(_ obj: Notification) {
-            if parent.isFocused { parent.isFocused = false }
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-                if !parent.text.isEmpty {
-                    parent.text = ""
-                } else {
-                    control.window?.makeFirstResponder(nil)
-                    parent.isFocused = false
-                }
-                return true
-            }
-            return false
-        }
-    }
-}
-
-// MARK: - 精致搜索栏
 struct ModernSearchBar: View {
     @Binding var text: String
     let placeholder: String
     var shortcutHint: String? = nil
-    var compact: Bool = false
+    var compact = false
     var requestedFocus: Binding<Bool>? = nil
-
-    @ViewState private var internalFocused = false
-
-    private var focusBinding: Binding<Bool> {
-        requestedFocus ?? $internalFocused
-    }
+    @FocusState private var focused: Bool
 
     var body: some View {
-        let active = focusBinding.wrappedValue
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: compact ? 11.5 : 12.5, weight: .medium))
-                .foregroundStyle(active ? ModernTheme.primary : ModernTheme.textTertiary)
-
-            CleanTextField(
-                placeholder: placeholder,
-                text: $text,
-                isFocused: focusBinding,
-                fontSize: compact ? 12 : 12.5
-            )
-            .frame(height: compact ? 16 : 18)
-
+                .foregroundStyle(focused ? ModernTheme.primary : ModernTheme.textSecondary)
+            TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundColor(ModernTheme.textTertiary))
+                .font(.system(size: compact ? 13 : 15))
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .accessibilityLabel(placeholder)
+                .onExitCommand { if text.isEmpty { focused = false } else { text = "" } }
+                .onChange(of: requestedFocus?.wrappedValue) { if $0 == true { focused = true } }
+                .onChange(of: focused) { requestedFocus?.wrappedValue = $0 }
+                .onAppear { if requestedFocus?.wrappedValue == true { focused = true } }
             if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ModernTheme.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .help("清除搜索")
-                .accessibilityLabel("清除搜索")
-            } else if let shortcutHint, !active {
-                Text(shortcutHint)
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(ModernTheme.textTertiary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(ModernTheme.border, lineWidth: 1)
-                    }
+                Button { text = ""; focused = true } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(ModernTheme.textSecondary)
+                        .frame(width: 28, height: 28)
+                }.buttonStyle(PressStyle()).accessibilityLabel("清除搜索")
+            } else if let shortcutHint, !focused {
+                Text(shortcutHint).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ModernTheme.textSecondary).padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6))
             }
         }
-        .padding(.horizontal, compact ? 9 : 10)
-        .frame(height: compact ? 28 : 32)
-        .background(ModernTheme.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(active ? ModernTheme.primary : ModernTheme.border, lineWidth: active ? 1.5 : 1)
-        }
-    }
-}
-
-// MARK: - 总览工作台（Dashboard）
-struct DashboardView: View {
-    @ObservedObject var store: ProjectStore
-    let searchQuery: String
-    let onSelectProject: (UUID, Bool) -> Void
-    let onManualAdd: () -> Void
-
-    private var stats: (total: Int, running: Int, ports: Int, alerts: Int) {
-        let running = store.projects.filter { store.isActive($0) }.count
-        let ports = store.projects.reduce(0) { $0 + store.browserEndpoints($1).count }
-        let alerts = store.projects.filter {
-            store.notices[$0.id] != nil || store.status($0) == "端口被占用"
-        }.count
-        return (store.projects.count, running, ports, alerts)
-    }
-
-    private var filtered: [Project] {
-        guard !searchQuery.isEmpty else { return store.projects }
-        return store.projects.filter {
-            $0.name.localizedCaseInsensitiveContains(searchQuery) ||
-            $0.path.localizedCaseInsensitiveContains(searchQuery)
-        }
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                // 紧凑指标栏
-                HStack(spacing: 12) {
-                    StatCard(
-                        title: "项目总数",
-                        value: "\(stats.total)",
-                        subtitle: stats.total > 0 ? "支持拖拽调整优先级" : "尚未导入本地仓库",
-                        icon: "square.stack.3d.up.fill",
-                        color: ModernTheme.primary
-                    )
-                    StatCard(
-                        title: "运行服务",
-                        value: "\(stats.running)",
-                        subtitle: stats.running > 0 ? "进程实时守护中" : "当前全部空闲",
-                        icon: "bolt.horizontal.fill",
-                        color: stats.running > 0 ? ModernTheme.success : ModernTheme.textTertiary
-                    )
-                    StatCard(
-                        title: "活跃端口",
-                        value: "\(stats.ports)",
-                        subtitle: stats.ports > 0 ? "点击卡片端口一键访问" : "启动后自动关联监听",
-                        icon: "network",
-                        color: stats.ports > 0 ? ModernTheme.primary : ModernTheme.textTertiary
-                    )
-                    StatCard(
-                        title: "异常告警",
-                        value: "\(stats.alerts)",
-                        subtitle: stats.alerts > 0 ? "存在冲突或退出通知" : "所有服务状态健康",
-                        icon: stats.alerts > 0 ? "exclamationmark.triangle.fill" : "checkmark.shield.fill",
-                        color: stats.alerts > 0 ? ModernTheme.danger : ModernTheme.success
-                    )
-                }
-
-                // 项目区域标题
-                HStack(alignment: .firstTextBaseline) {
-                    Text(searchQuery.isEmpty ? "全部项目" : "搜索结果（\(filtered.count)）")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ModernTheme.textSecondary)
-                    Spacer()
-                    if !store.projects.isEmpty {
-                        Text("每 \(Int(AppConfiguration.processRefreshInterval)) 秒同步进程与端口归属")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ModernTheme.textTertiary)
-                    }
-                }
-
-                if filtered.isEmpty {
-                    EmptyStateView(
-                        icon: searchQuery.isEmpty ? "folder.badge.gearshape" : "magnifyingglass",
-                        title: searchQuery.isEmpty ? "开始托管你的本地开发项目" : "没有找到匹配「\(searchQuery)」的项目",
-                        subtitle: searchQuery.isEmpty
-                            ? "扫描工作区目录即可自动识别 dev 脚本、Go 服务、Vite 与 Node.js 项目"
-                            : "可在左侧搜索栏按 Esc 清空过滤条件",
-                        primaryTitle: searchQuery.isEmpty ? "扫描项目目录…" : nil,
-                        primaryAction: searchQuery.isEmpty ? { store.importFolder() } : nil,
-                        secondaryTitle: searchQuery.isEmpty ? "手动添加…" : nil,
-                        secondaryAction: searchQuery.isEmpty ? onManualAdd : nil
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
-                } else {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 320, maximum: 460), spacing: 14, alignment: .top)],
-                        spacing: 14
-                    ) {
-                        ForEach(filtered) { project in
-                            ProjectCard(
-                                store: store,
-                                project: project,
-                                onSelect: { openLogs in onSelectProject(project.id, openLogs) }
-                            )
-                        }
-                    }
-                }
-            }
-            .padding(20)
-        }
-        .background(ModernTheme.background)
-    }
-}
-
-struct StatCard: View {
-    let title: String
-    let value: String
-    let subtitle: String
-    let icon: String
-    let color: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ModernTheme.textSecondary)
-                Spacer(minLength: 4)
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(color)
-                    .frame(width: 24, height: 24)
-                    .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-
-            Text(value)
-                .font(.system(size: 24, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(ModernTheme.textPrimary)
-
-            Text(subtitle)
-                .font(.system(size: 11))
-                .foregroundStyle(ModernTheme.textTertiary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(ModernTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ModernTheme.border, lineWidth: 1)
-        }
-    }
-}
-
-// MARK: - 总览项目卡片
-struct ProjectCard: View {
-    @ObservedObject var store: ProjectStore
-    let project: Project
-    let onSelect: (Bool) -> Void
-
-    @ViewState private var hovered = false
-
-    private var statusVisual: StatusVisual {
-        StatusVisual.forProject(store.status(project))
-    }
-
-    private var liveEndpoints: [Endpoint] {
-        store.browserEndpoints(project)
-    }
-
-    var body: some View {
-        let busy = store.busy.contains(project.id)
-        let active = store.isActive(project)
-
-        VStack(alignment: .leading, spacing: 0) {
-            // 头部点击进入详情
-            Button {
-                onSelect(false)
-            } label: {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .center, spacing: 12) {
-                        ProjectIconView(name: project.name, size: 38)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(project.name)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(ModernTheme.textPrimary)
-                                .lineLimit(1)
-
-                            Text(ModernTheme.abbreviatedPath(project.path))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(ModernTheme.textTertiary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 6)
-
-                        StatusBadge(visual: statusVisual, compact: true)
-                    }
-
-                    // 告警条（如有）
-                    if let notice = store.notices[project.id] {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(ModernTheme.warning)
-                            Text(notice)
-                                .font(.system(size: 11))
-                                .foregroundStyle(ModernTheme.textSecondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(ModernTheme.warningBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-
-                    // 服务单元概览
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(project.enabledUnits.prefix(3)) { unit in
-                            ServiceRowCompact(store: store, unit: unit)
-                        }
-                        if project.enabledUnits.count > 3 {
-                            Text("其余 \(project.enabledUnits.count - 3) 个启动项…")
-                                .font(.system(size: 11))
-                                .foregroundStyle(ModernTheme.textTertiary)
-                        }
-                    }
-                }
-                .padding(14)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("查看 \(project.name)")
-
-            // 如果有可直达端口，展示快捷端口胶囊条
-            if !liveEndpoints.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(liveEndpoints) { endpoint in
-                            if let url = URL(string: endpoint.url) {
-                                let port = url.port ?? (url.scheme == "https" ? 443 : 80)
-                                Link(destination: url) {
-                                    HStack(spacing: 4) {
-                                        Circle()
-                                            .fill(ModernTheme.success)
-                                            .frame(width: 5, height: 5)
-                                        Text(endpoint.name)
-                                            .lineLimit(1)
-                                        Text(verbatim: ":\(port)")
-                                            .fontDesign(.monospaced)
-                                            .foregroundStyle(ModernTheme.primary)
-                                        Image(systemName: "arrow.up.right")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(ModernTheme.primary)
-                                    }
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(ModernTheme.textSecondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(ModernTheme.border, lineWidth: 1)
-                                    }
-                                }
-                                .help(endpoint.url)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 12)
-                }
-            }
-
-            Divider().overlay(ModernTheme.border)
-
-            // 卡片底部操作栏
-            HStack(spacing: 6) {
-                Button {
-                    onSelect(false)
-                } label: {
-                    Label("详情", systemImage: "slider.horizontal.3")
-                }
-                .buttonStyle(ModernButtonStyle(variant: .ghost, size: .xs))
-
-                Button {
-                    onSelect(true)
-                } label: {
-                    Label("日志", systemImage: "terminal")
-                }
-                .buttonStyle(ModernButtonStyle(variant: .ghost, size: .xs))
-
-                Spacer(minLength: 4)
-
-                if active && !busy && store.canRestart(project) {
-                    IconActionButton(icon: "arrow.clockwise", size: 24, helpText: "重启 \(project.name)") {
-                        store.stop(project, restart: true)
-                    }
-                }
-
-                if !busy && !active {
-                    Button {
-                        store.launch(project)
-                    } label: {
-                        Label("启动", systemImage: "play.fill")
-                    }
-                    .buttonStyle(ModernButtonStyle(variant: .primary, size: .xs))
-                } else {
-                    Button(busy ? (store.phases[project.id] == "正在停止" ? "停止中" : "启动中") : (store.canStop(project) ? "停止" : "外部监听")) {
-                        store.stop(project)
-                    }
-                    .buttonStyle(ModernButtonStyle(variant: store.canStop(project) || busy ? .danger : .secondary, size: .xs))
-                    .disabled(store.phases[project.id] == "正在停止" || (!busy && !store.canStop(project)))
-                    .help(active && !store.canStop(project) ? "外部服务请使用原启动方式停止" : "停止 \(project.name)")
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(ModernTheme.surfaceSubtle.opacity(0.45))
-        }
-        .background(ModernTheme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(hovered ? ModernTheme.borderStrong : ModernTheme.border, lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(hovered ? 0.06 : 0.02), radius: hovered ? 10 : 4, y: 2)
-        .animation(.easeOut(duration: 0.14), value: hovered)
-        .onHover { hovered = $0 }
-    }
-}
-
-struct ServiceRowCompact: View {
-    @ObservedObject var store: ProjectStore
-    let unit: LaunchUnit
-
-    var body: some View {
-        let active = store.isActive(unit)
-        HStack(spacing: 7) {
-            Circle()
-                .fill(active ? ModernTheme.success : ModernTheme.textTertiary.opacity(0.6))
-                .frame(width: 6, height: 6)
-
-            Text(unit.name)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ModernTheme.textSecondary)
-                .lineLimit(1)
-
-            Spacer(minLength: 6)
-
-            if let pid = store.processID(unit) {
-                Text(verbatim: "PID \(pid)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(ModernTheme.textTertiary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(ModernTheme.codeBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            } else {
-                Text(unit.command)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(ModernTheme.textTertiary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 140, alignment: .trailing)
-            }
-        }
-    }
-}
-
-// MARK: - 空状态组件
-struct EmptyStateView: View {
-    let icon: String
-    let title: String
-    let subtitle: String
-    var primaryTitle: String? = nil
-    var primaryAction: (() -> Void)? = nil
-    var secondaryTitle: String? = nil
-    var secondaryAction: (() -> Void)? = nil
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 32, weight: .regular))
-                .foregroundStyle(ModernTheme.primary)
-                .frame(width: 60, height: 60)
-                .background(ModernTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-            VStack(spacing: 5) {
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(ModernTheme.textPrimary)
-
-                Text(subtitle)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ModernTheme.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 400)
-            }
-
-            if primaryTitle != nil || secondaryTitle != nil {
-                HStack(spacing: 10) {
-                    if let primaryTitle, let primaryAction {
-                        Button(primaryTitle, action: primaryAction)
-                            .buttonStyle(ModernButtonStyle(variant: .primary, size: .small))
-                    }
-                    if let secondaryTitle, let secondaryAction {
-                        Button(secondaryTitle, action: secondaryAction)
-                            .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
-                    }
-                }
-                .padding(.top, 4)
-            }
-        }
-        .padding(24)
+        .padding(.horizontal, 12)
+        .frame(height: compact ? 32 : 40)
+        .background(ModernTheme.surface, in: Capsule())
+        .overlay { if focused { Capsule().strokeBorder(ModernTheme.primary, lineWidth: 2) } }
     }
 }
 
@@ -979,7 +431,7 @@ struct NativeMenuButton<Label: View>: View {
                     .buttonStyle(style)
             } else {
                 Button(action: showMenu, label: label)
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressStyle())
             }
         }
         .background(AnchorViewReader { anchorView = $0 })
@@ -1009,18 +461,5 @@ struct NativeMenuButton<Label: View>: View {
             menu.addItem(item)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: view)
-    }
-}
-
-// MARK: - 颜色辅助扩展
-extension Color {
-    init(hex: UInt32, opacity: Double = 1.0) {
-        self.init(
-            .sRGB,
-            red: Double((hex >> 16) & 0xFF) / 255,
-            green: Double((hex >> 8) & 0xFF) / 255,
-            blue: Double(hex & 0xFF) / 255,
-            opacity: opacity
-        )
     }
 }

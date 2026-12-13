@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct SoftwareUpdateView: View {
     private enum Phase: Equatable {
-        case checking, current, available(SoftwareUpdate), downloading(SoftwareUpdate, URL), saved(URL), failed(String)
+        case checking, current, available(SoftwareUpdate), downloading(SoftwareUpdate, URL?), saved(URL), failed(String)
     }
 
     @ViewState private var phase: Phase = .checking
@@ -13,7 +13,7 @@ struct SoftwareUpdateView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("DevDock 软件更新").font(.headline)
+            Text("DevDock 软件更新").font(.system(size: 19, weight: .semibold))
             if let currentVersion { Text("当前版本 \(currentVersion)").foregroundStyle(.secondary) }
             switch phase {
             case .checking:
@@ -22,7 +22,10 @@ struct SoftwareUpdateView: View {
                 Text("你使用的已是最新版本。")
             case .available(let update):
                 Text("发现新版本 \(update.tag)")
-                Button("下载新版…") { chooseDestination(for: update) }.keyboardShortcut(.defaultAction)
+                HStack {
+                    Button("下载新版") { phase = .downloading(update, nil) }.keyboardShortcut(.defaultAction)
+                    Button("另存为…") { chooseDestination(for: update) }
+                }
             case .downloading(let update, _):
                 ProgressView("正在下载并校验 \(update.tag)…")
             case .saved(let url):
@@ -38,7 +41,10 @@ struct SoftwareUpdateView: View {
             }
         }
         .padding(24)
-        .frame(width: 360)
+        .frame(width: 332)
+        .foregroundStyle(ModernTheme.textPrimary)
+        .background(ModernTheme.surface)
+        .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
         .task(id: phase) {
             do {
                 switch phase {
@@ -48,9 +54,11 @@ struct SoftwareUpdateView: View {
                     try Task.checkCancellation()
                     phase = update.map(Phase.available) ?? .current
                 case .downloading(let update, let url):
-                    try await update.download(to: url)
+                    let destination = try url ?? update.cachedArchive(in: FileManager.default.url(
+                        for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
+                    try await update.download(to: destination)
                     try Task.checkCancellation()
-                    phase = .saved(url)
+                    phase = .saved(destination)
                 default: break
                 }
             } catch {
@@ -64,7 +72,10 @@ struct SoftwareUpdateView: View {
         panel.allowedContentTypes = [.zip]
         panel.canCreateDirectories = true
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-        panel.nameFieldStringValue = "DevDock-\(update.tag)-macOS.zip"
-        if panel.runModal() == .OK, let url = panel.url { phase = .downloading(update, url) }
+        panel.nameFieldStringValue = update.filename
+        panel.begin { response in
+            if response == .OK, let url = panel.url { phase = .downloading(update, url) }
+            else if response != .cancel { phase = .failed("无法打开保存窗口。请点“重试”，然后选择“下载新版”。") }
+        }
     }
 }

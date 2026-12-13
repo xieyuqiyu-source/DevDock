@@ -16,14 +16,13 @@ enum AppConfiguration {
     static let logMaxFileSize: UInt64 = 5 * 1024 * 1024
     static let logTailBytes: UInt64 = 512 * 1024
     static let logRetentionCount = 20
+    static let logTailLines = 5_000
 
     // UI 尺寸与阈值
     static let menuPanelWidth: CGFloat = 368
-    static let sidebarWidth: CGFloat = 236
-    static let headerHeight: CGFloat = 46
-    static let defaultLogDrawerHeight: CGFloat = 268
-    static let minLogDrawerHeight: CGFloat = 170
-    static let maxLogDrawerHeight: CGFloat = 480
+    static let sidebarWidth: CGFloat = 220
+    static let defaultLogDrawerHeight: CGFloat = 310
+    static let minLogDrawerHeight: CGFloat = 220
     static let compactSearchThreshold = 4
     static let maxVisibleMenuItems = 7
 

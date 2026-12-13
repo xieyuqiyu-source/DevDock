@@ -7,6 +7,7 @@ final class WindowSelection: ObservableObject {
     @Published var id: UUID?
     @Published var logProject: UUID?
     @Published var showUpdates = false
+    @Published var page: WorkspacePage = .dashboard
 }
 
 @MainActor
@@ -24,12 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         let smoke = CommandLine.arguments.contains("--smoke-ui")
         let isolated = ProcessInfo.processInfo.environment["DEVDOCK_SUPPORT_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? (smoke ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) : nil)
         store = ProjectStore(support: isolated, seed: !smoke, monitor: !smoke)
         if smoke {
-            store.projects = [Project(name: "示例项目（隔离验证）", path: "/tmp", units: [LaunchUnit(name: "日志检查", command: "printf '%s\\n' '[INFO] 隔离验证进程已启动' '[INFO] 日志支持中文、搜索和复制' '[ERROR] 这是一条验证高亮的示例日志，并非业务错误'; /bin/sleep 60")])]
+            store.projects = [Project(name: "Studio Web", path: isolated?.path ?? NSTemporaryDirectory(), units: [LaunchUnit(name: "日志检查", command: "printf '%s\\n' '[INFO] 隔离验证进程已启动' '[INFO] 日志支持中文、搜索和复制' '[ERROR] 这是一条验证高亮的示例日志，并非业务错误'; /bin/sleep 60")])]
             store.projects += [
-                Project(name: "football（布局示例）", path: "/tmp", units: [LaunchUnit(name: "API · Web · Admin", command: "./dev.sh")]),
-                Project(name: "医院助手（布局示例）", path: "/tmp", units: [LaunchUnit(name: "管理 API", command: "./go-start start-bg admin")])
+                Project(name: "Football API", path: "/tmp/Workspace/football", units: [LaunchUnit(name: "API · Web · Admin", command: "./dev.sh")]),
+                Project(name: "医院助手", path: "/tmp/Workspace/hospital", units: [LaunchUnit(name: "管理 API", command: "./go-start start-bg admin")])
             ]
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -67,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
                 precondition(window?.isVisible == true)
                 print("PASS regular app activation, window close, service retention and reopen")
+                fflush(stdout)
                 let appMenu = NSApp.mainMenu!.items[0].submenu!
                 let updateItem = appMenu.indexOfItem(withTarget: self, andAction: #selector(checkForUpdates))
                 precondition(updateItem >= 0)
@@ -77,6 +80,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 precondition(selection.showUpdates && window?.attachedSheet != nil)
                 selection.showUpdates = false
                 print("PASS check-for-updates menu opens the update sheet")
+                fflush(stdout)
+                for _ in 0..<50 where window?.attachedSheet != nil {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if let smokeServer, smokeServer.isRunning { smokeServer.terminate() }
+                await store.shutdown()
+                precondition(!store.hasManagedServices)
+                quitReady = true
                 NSApp.terminate(nil)
             }
         }
@@ -92,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.performClose(nil)
         if let id {
             selection.id = id
-            if logs { selection.logProject = id }
+            selection.logProject = logs ? id : nil
         }
         let created = window == nil
         if created {
@@ -103,8 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
-            window.setContentSize(NSSize(width: 1120, height: 720))
-            window.minSize = NSSize(width: 900, height: 600)
+            window.setContentSize(NSSize(width: 1240, height: 800))
+            window.minSize = NSSize(width: 340, height: 470)
             window.isReleasedWhenClosed = false
             window.center()
             if !CommandLine.arguments.contains("--smoke-ui") { window.setFrameAutosaveName("DevDockMain") }
@@ -179,8 +190,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateCancel
     }
 
+    // The preview server runs only inside the isolated UI check. Match our
+    // subprocess by PID and start time before exposing it to the smoke window.
+    private var smokeServer: Process?
+    private func previewServer() async -> ExternalService? {
+        let folder = store.support.appendingPathComponent("示例预览 · Studio Preview")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-m", "http.server", "0", "--bind", "127.0.0.1"]
+        server.currentDirectoryURL = folder
+        server.standardInput = FileHandle.nullDevice
+        server.standardOutput = FileHandle.nullDevice
+        server.standardError = FileHandle.nullDevice
+        do { try server.run() } catch { return nil }
+        smokeServer = server
+        for _ in 0..<20 where server.isRunning {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            if let snapshot = await System.processSnapshot(), let identity = ProcessIdentity(server.processIdentifier, parent: getpid()) {
+                let results = RuntimeInventory(snapshot, projects: [], managed: [])
+                if let sample = results.services.first(where: { $0.id == identity && $0.launcher == identity }) {
+                    return sample
+                }
+            }
+        }
+        if server.isRunning { server.terminate() }
+        return nil
+    }
+
     private func captureSmoke() async {
         guard let directory = ProcessInfo.processInfo.environment["DEVDOCK_SCREENSHOT_DIR"], let view = window?.contentView else { return }
+        store.preparePreview()
+        store.projects[0].path = "/tmp/Workspace/studio-web"
         // Presentation-only fixtures; smoke mode never opens these URLs.
         let links = [Endpoint(name: "Vite 页面（布局示例）", url: "http://localhost:15175", healthURL: "http://localhost:15175"),
                      Endpoint(name: "Go API（布局示例）", url: "http://localhost:15176", healthURL: "http://localhost:15176")]
@@ -195,14 +236,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let data = bitmap.representation(using: .png, properties: [:]) { try? data.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name)) }
         }
         for dark in [false, true] {
+            window?.setContentSize(NSSize(width: 1340, height: 840))
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window?.appearance = appearance
             selection.id = nil
             try? await Task.sleep(nanoseconds: 250_000_000)
             write(view, dark ? "dashboard-dark.png" : "dashboard.png")
+            if !dark, let window {
+                let shortcut = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3)!
+                let handled = window.performKeyEquivalent(with: shortcut)
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                precondition(handled && window.firstResponder is NSTextView, "⌘F did not focus the project search field")
+                write(view, "keyboard.png")
+                let tab = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!
+                window.sendEvent(tab)
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                precondition(window.firstResponder != nil && !(window.firstResponder is NSTextView))
+                print("PASS search shortcut, field focus and Tab traversal")
+                write(view, "keyboard-tab.png")
+                window.makeFirstResponder(nil)
+            }
             selection.id = store.projects[0].id
             try? await Task.sleep(nanoseconds: 250_000_000)
             write(view, dark ? "window-dark.png" : "window.png")
+            selection.id = nil
+            window?.setContentSize(NSSize(width: 390, height: 812))
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            write(view, dark ? "mobile-dark.png" : "mobile.png")
+            selection.id = store.projects[0].id
+            selection.logProject = selection.id
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            write(view, dark ? "mobile-logs-dark.png" : "mobile-logs.png")
+            selection.logProject = nil
+            selection.id = nil
+            selection.page = .settings
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            write(view, dark ? "settings-dark.png" : "settings.png")
+            selection.page = .dashboard
             let panel = NSHostingView(rootView: MenuPanel(store: store, openProject: { _, _ in }, checkUpdates: {}, quit: {}).environment(\.colorScheme, dark ? .dark : .light))
             panel.frame = NSRect(x: 0, y: 0, width: AppConfiguration.menuPanelWidth, height: 400)
             let host = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -213,20 +287,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             write(panel, dark ? "menu-dark.png" : "menu.png")
         }
         window?.appearance = NSAppearance(named: .aqua)
+        window?.setContentSize(NSSize(width: 810, height: 700))
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        write(view, "rail.png")
+        selection.id = store.projects[0].id
         window?.setContentSize(NSSize(width: 900, height: 600))
         try? await Task.sleep(nanoseconds: 200_000_000)
         write(view, "window-compact.png")
         selection.logProject = store.projects[0].id
         try? await Task.sleep(nanoseconds: 300_000_000)
         write(view, "window-logs.png")
+        selection.logProject = nil
+        selection.id = nil
+        selection.page = .external
+        window?.setContentSize(NSSize(width: 340, height: 650))
+        if let service = await previewServer() {
+            store.preparePreview(servers: [service])
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            write(view, "external.png")
+            store.requestStop(service)
+            for _ in 0..<30 where window?.attachedSheet == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+            if let sheet = window?.attachedSheet?.contentView {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                write(sheet, "confirm.png")
+            }
+            store.confirmation = nil
+            for _ in 0..<30 where window?.attachedSheet != nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+            await store.stopServices([service])
+            precondition(!service.id.isAlive)
+            store.preparePreview()
+            print("PASS external service sheet and verified stop")
+        }
+        selection.page = .dashboard
+        window?.setContentSize(NSSize(width: 900, height: 600))
     }
 }
 
 struct WindowRoot: View {
     @ObservedObject var store: ProjectStore
     @ObservedObject var selection: WindowSelection
+    @AppStorage("theme") private var theme: ThemeMode = .system
     var body: some View {
-        ModernMainView(store: store, selected: $selection.id, logProject: $selection.logProject)
+        ModernMainView(store: store, selected: $selection.id, logProject: $selection.logProject,
+                       page: $selection.page, showUpdates: $selection.showUpdates)
+            .onAppear { NSApp.appearance = theme.appearance }
+            .onChange(of: theme) { NSApp.appearance = $0.appearance }
             .sheet(isPresented: $selection.showUpdates) { SoftwareUpdateView() }
     }
 }

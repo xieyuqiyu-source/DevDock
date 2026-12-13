@@ -9,6 +9,14 @@ struct SoftwareUpdate: Equatable {
     let tag: String
     let digest: String
 
+    var filename: String { "DevDock-\(tag)-macOS.zip" }
+
+    func cachedArchive(in caches: URL) throws -> URL {
+        let directory = caches.appendingPathComponent("cn.xieyuqiyu.devdock/Updates", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent(filename)
+    }
+
     var downloadURL: URL {
         URL(string: "https://github.com/xieyuqiyu-source/DevDock/releases/download")!
             .appendingPathComponent(tag).appendingPathComponent(Self.archiveName)

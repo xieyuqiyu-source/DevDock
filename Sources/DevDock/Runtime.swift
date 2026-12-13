@@ -37,7 +37,9 @@ struct ProcessSnapshot {
         for line in processOutput.split(separator: "\n") {
             let fields = line.split(maxSplits: 3, whereSeparator: \.isWhitespace)
             if fields.count >= 3, let pid = Int32(fields[0]), let parent = Int32(fields[1]), let group = Int32(fields[2]) {
-                processes[pid] = ProcessRow(parent: parent, group: group, command: fields.count == 4 ? String(fields[3]) : "")
+                // npm rewrites its process title and ps often pads it with spaces.
+                let command = fields.count == 4 ? String(fields[3]).trimmingCharacters(in: .whitespaces) : ""
+                processes[pid] = ProcessRow(parent: parent, group: group, command: command)
             }
         }
         var pid: Int32 = 0
@@ -119,50 +121,13 @@ struct ProcessSnapshot {
         return false
     }
 
-    func externalListeners(_ project: Project, _ unit: LaunchUnit, projects: [Project], excluding roots: Set<Int32>) -> [ProcessIdentity] {
-        let directory = System.canonicalPath(project.resolved(unit.directory))
-        let directories = projects.flatMap { project in
-            project.enabledUnits.map { ($0.id, System.canonicalPath(project.resolved($0.directory))) }
-        }
-        return Set(listeners.filter { $0.localURL != nil }.map(\.pid)).sorted().compactMap { pid in
-            guard !belongsToManagedRun(pid, roots: roots), let identity = ProcessIdentity(pid),
-                  let working = System.workingDirectory(pid),
-                  working == directory || working.hasPrefix(directory + "/") else { return nil }
-            let matches = directories.filter { working == $0.1 || working.hasPrefix($0.1 + "/") }
-            let closest = matches.map { $0.1.count }.max()
-            let owners = matches.filter { $0.1.count == closest }
-            // shortcut: shared launch directories need an exact launcher match to disambiguate units.
-            guard owners.count == 1, owners.first?.0 == unit.id,
-                  isProjectService(pid, directory: directory), identity.isAlive else { return nil }
-            return identity
-        }
-    }
-
-    private func isProjectService(_ pid: Int32, directory: String) -> Bool {
-        guard let executable = System.executable(pid: pid) else { return false }
-        let name = URL(fileURLWithPath: executable).lastPathComponent.lowercased()
-        var service = ["node", "nodejs", "bun", "deno"].contains(name) || name.hasPrefix("python")
-            || System.canonicalPath(executable).hasPrefix(directory + "/")
-        var current = pid
-        var seen = Set<Int32>()
-        while current > 1, seen.insert(current).inserted, let row = processes[current],
-              let working = System.workingDirectory(current),
-              working == directory || working.hasPrefix(directory + "/") {
-            if Self.isTestCommand(row.command) { return false }
-            let words = row.command.split(whereSeparator: \.isWhitespace)
-            if words.first?.split(separator: "/").last == "go", words.dropFirst().first == "run" { service = true }
-            current = row.parent
-        }
-        return service && !name.hasSuffix(".test")
-    }
-
-    private static func isTestCommand(_ command: String) -> Bool {
+    static func isTestCommand(_ command: String) -> Bool {
         let words = command.split(whereSeparator: \.isWhitespace)
         let names = words.map { $0.split(separator: "/").last ?? $0 }
         if words.contains(where: { $0.hasPrefix("-test.") || $0 == "--test" })
-            || names.contains(where: { ["pytest", "unittest", "jest", "jest.js", "vitest", "vitest.mjs"].contains($0) }) { return true }
+            || names.contains(where: { ["pytest", "unittest", "jest", "jest.js", "vitest", "vitest.mjs", "playwright", "mocha", "cypress", "xctest"].contains($0) }) { return true }
         guard let executable = names.first else { return false }
-        if executable == "go", words.dropFirst().first == "test" { return true }
+        if ["go", "cargo", "swift", "dotnet"].contains(executable), words.dropFirst().first == "test" { return true }
         if ["npm", "pnpm", "yarn", "bun"].contains(executable),
            let script = words.dropFirst().drop(while: { $0 == "run" || $0 == "run-script" }).first {
             return script == "test" || script.hasPrefix("test:")
@@ -170,15 +135,22 @@ struct ProcessSnapshot {
         return false
     }
 
-    private func belongsToManagedRun(_ pid: Int32, roots: Set<Int32>) -> Bool {
+    func belongsToManagedRun(_ pid: Int32, roots: Set<Int32>) -> Bool {
         var current = pid
-        while current > 1 {
+        var seen = Set<Int32>()
+        while current > 1, seen.insert(current).inserted {
             if roots.contains(current) { return true }
             guard let row = processes[current], row.parent != current else { return false }
             if roots.contains(row.group) { return true }
             current = row.parent
         }
         return false
+    }
+
+    func identities(for endpoint: Endpoint) -> Set<ProcessIdentity>? {
+        let pids = Set((matchingListeners(endpoint.url) + matchingListeners(endpoint.healthURL)).map(\.pid))
+        let identities = Set(pids.compactMap { ProcessIdentity($0) })
+        return !identities.isEmpty && pids.count == identities.count ? identities : nil
     }
 
     func state(for endpoint: Endpoint, owned: Set<Int32>) -> EndpointState {
@@ -211,8 +183,8 @@ struct ProcessSnapshot {
         }
         // shortcut: only recognize explicit server entries; configure a role for custom or full-stack servers.
         switch entry {
-        case "vite", "vite.js", "webpack-dev-server", "webpack-dev-server.js": return .frontend
-        case "uvicorn", "gunicorn", "gunicorn:": return .backend
+        case "vite", "vite.js", "webpack-dev-server", "webpack-dev-server.js", "react-scripts", "astro", "parcel": return .frontend
+        case "uvicorn", "gunicorn", "gunicorn:", "fastapi", "flask", "manage.py", "hypercorn", "rails": return .backend
         default: return nil
         }
     }
@@ -227,7 +199,7 @@ struct ProcessSnapshot {
     }
 }
 
-struct ProcessIdentity: Equatable {
+struct ProcessIdentity: Hashable {
     let pid: Int32
     let seconds: UInt64
     let microseconds: UInt64
@@ -236,13 +208,14 @@ struct ProcessIdentity: Equatable {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard pid > 1, pid != getpid(), proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
-              info.pbi_uid == getuid(), parent.map({ Int32(info.pbi_ppid) == $0 }) != false else { return nil }
+              info.pbi_uid == getuid(), info.pbi_status != SZOMB, parent.map({ Int32(info.pbi_ppid) == $0 }) != false else { return nil }
         self.pid = pid
         seconds = info.pbi_start_tvsec
         microseconds = info.pbi_start_tvusec
     }
 
     var isAlive: Bool { Self(pid) == self }
+    var started: Date { Date(timeIntervalSince1970: Double(seconds) + Double(microseconds) / 1_000_000) }
 }
 
 private final class CaptureBuffer {
@@ -255,10 +228,16 @@ private final class CaptureBuffer {
             let count = Darwin.read(fd, &buffer, buffer.count)
             if count <= 0 { break }
             // Keep memory bounded even for a noisy shell profile, but always drain the pipe.
-            if data.count < AppConfiguration.captureBufferMaxSize { data.append(contentsOf: buffer.prefix(count)) }
+            let remaining = AppConfiguration.captureBufferMaxSize + 1 - data.count
+            if remaining > 0 { data.append(contentsOf: buffer.prefix(min(count, remaining))) }
         }
     }
-    var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
+    func result(status: Int32) -> CommandResult {
+        lock.lock(); defer { lock.unlock() }
+        // A partial process list cannot prove a listener or process tree is unique.
+        guard data.count <= AppConfiguration.captureBufferMaxSize else { return CommandResult(status: -1, output: "") }
+        return CommandResult(status: status, output: String(decoding: data, as: UTF8.self))
+    }
 }
 
 enum System {
@@ -284,7 +263,7 @@ enum System {
             process.terminationHandler = { task in
                 pipe.fileHandleForReading.readabilityHandler = nil
                 buffer.drain(fd)
-                continuation.resume(returning: CommandResult(status: task.terminationStatus, output: buffer.text))
+                continuation.resume(returning: buffer.result(status: task.terminationStatus))
             }
             do {
                 try process.run()
@@ -316,7 +295,7 @@ enum System {
         return path.isEmpty ? nil : canonicalPath(path)
     }
 
-    static func stopExternal(_ roots: [ProcessIdentity], in snapshot: ProcessSnapshot, supervised: Bool = false) async -> Bool {
+    static func verifiedTree(_ roots: [ProcessIdentity], in snapshot: ProcessSnapshot) -> [ProcessIdentity] {
         var targets = roots.filter(\.isAlive)
         let children = Dictionary(grouping: snapshot.processes, by: { $0.value.parent })
         var index = 0
@@ -329,6 +308,11 @@ enum System {
                 }
             }
         }
+        return targets
+    }
+
+    static func stopExternal(_ roots: [ProcessIdentity], in snapshot: ProcessSnapshot, supervised: Bool = false) async -> Bool {
+        let targets = verifiedTree(roots, in: snapshot)
         if supervised {
             let liveRoots = roots.filter(\.isAlive)
             let rootPIDs = Set(liveRoots.map(\.pid))
@@ -366,7 +350,7 @@ enum System {
     static func ownedPID(project: Project, unit: LaunchUnit) -> Int32? {
         guard let value = try? String(contentsOfFile: project.resolved(unit.pidFile), encoding: .utf8),
               let pid = Int32(value.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1,
-              let actual = executable(pid: pid),
+              ProcessIdentity(pid) != nil, let actual = executable(pid: pid),
               URL(fileURLWithPath: actual).resolvingSymlinksInPath().path == URL(fileURLWithPath: project.resolved(unit.executable)).resolvingSymlinksInPath().path else { return nil }
         return pid
     }
@@ -407,7 +391,8 @@ final class LogSink {
     private var handle: FileHandle
     private var size: UInt64 = 0
     private let limit = AppConfiguration.logMaxFileSize
-    private(set) var failure: String?
+    private var writeError: String?
+    var failure: String? { lock.lock(); defer { lock.unlock() }; return writeError }
 
     init(url: URL) throws {
         self.url = url
@@ -430,7 +415,7 @@ final class LogSink {
             }
             try handle.write(contentsOf: data)
             size += UInt64(data.count)
-        } catch { failure = error.localizedDescription }
+        } catch { writeError = error.localizedDescription }
     }
 
     deinit { try? handle.close() }
@@ -441,6 +426,7 @@ final class RunningCommand {
     let pipe = Pipe()
     let sink: LogSink
     let started = Date()
+    private var leader: ProcessIdentity?
     var pid: Int32 { process.processIdentifier }
     var exited: Bool { !process.isRunning }
     var exitCode: Int32? { exited ? process.terminationStatus : nil }
@@ -458,25 +444,39 @@ final class RunningCommand {
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil } else { sink.append(data) }
         }
-        do { try process.run() }
-        catch { pipe.fileHandleForReading.readabilityHandler = nil; throw error }
+        do {
+            try process.run()
+            leader = ProcessIdentity(pid)
+        } catch { pipe.fileHandleForReading.readabilityHandler = nil; throw error }
+    }
+
+    var groupAlive: Bool {
+        guard pid > 1, pid != getpgrp() else { return false }
+        if let current = ProcessIdentity(pid), current != leader { return false }
+        return kill(-pid, 0) == 0
     }
 
     func stop() async {
         let group = pid
-        guard group > 1 else { return }
-        // The helper verifies its own process group before exec. Never signal the app's group.
-        if getpgid(group) == group || kill(-group, 0) == 0 {
+        guard group > 1, group != getpgrp() else { return }
+        // A reload worker can start a new session. Pin those descendants before
+        // signalling the original process group, while ancestry is still provable.
+        var escaped: [ProcessIdentity] = []
+        if let leader, leader.isAlive, let snapshot = await System.processSnapshot() {
+            escaped = System.verifiedTree([leader], in: snapshot).filter { getpgid($0.pid) != group && $0.pid != group }
+        }
+        if groupAlive {
             kill(-group, SIGTERM)
-            for _ in 0..<30 {
-                if kill(-group, 0) != 0 { return }
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
-            if kill(-group, 0) == 0 { kill(-group, SIGKILL) }
         } else if process.isRunning {
-            // A click can arrive before the helper has established its process group.
             process.terminate()
         }
+        for worker in escaped where worker.isAlive { kill(worker.pid, SIGTERM) }
+        for _ in 0..<30 {
+            if !groupAlive && !escaped.contains(where: \.isAlive) { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if groupAlive { kill(-group, SIGKILL) }
+        for worker in escaped where worker.isAlive { kill(worker.pid, SIGKILL) }
     }
 }
 
@@ -494,17 +494,4 @@ func runHelperIfRequested() {
     pointers.withUnsafeBufferPointer { ptr in _ = execv("/bin/zsh", ptr.baseAddress!) }
     fputs("DevDock: 无法执行 shell。\n", stderr)
     exit(127)
-}
-
-func tailText(_ url: URL, bytes: UInt64 = AppConfiguration.logTailBytes) -> String {
-    guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
-    defer { try? handle.close() }
-    do {
-        let length = try handle.seekToEnd()
-        try handle.seek(toOffset: length > bytes ? length - bytes : 0)
-        let text = String(decoding: try handle.readToEnd() ?? Data(), as: UTF8.self)
-        // Strip terminal control sequences while preserving readable line breaks.
-        return text.replacingOccurrences(of: "\\u001B\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "\r", with: "")
-    } catch { return "读取日志失败：\(error.localizedDescription)" }
 }

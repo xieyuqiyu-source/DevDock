@@ -150,7 +150,7 @@ enum AppError: LocalizedError {
 }
 
 struct Discovery {
-    static let excluded: Set<String> = ["node_modules", "vendor", "dist", "build", ".git", ".build", ".run", "tmp", "Library"]
+    static let excluded: Set<String> = ["node_modules", "vendor", "dist", "build", ".git", ".build", ".run", "tmp", "Library", "target", "venv", "__pycache__", "coverage", "out"]
 
     static func text(_ root: String, _ relative: String) -> String {
         let url = URL(fileURLWithPath: root).appendingPathComponent(relative)

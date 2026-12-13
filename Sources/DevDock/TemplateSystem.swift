@@ -175,21 +175,46 @@ final class TemplateManager {
             }
         }
 
-        if Discovery.hasDev(path) {
-            let manager = FileManager.default.fileExists(atPath: path + "/pnpm-lock.yaml") ? "pnpm" : "npm run"
-            return Project(name: directory.lastPathComponent, path: path,
-                           units: [LaunchUnit(name: "开发服务", command: manager + " dev")],
-                           note: "从 package.json 的 scripts.dev 发现；服务地址可在配置中补充。")
+        func exists(_ entry: String) -> Bool {
+            (try? directory.appendingPathComponent(entry).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }
-        if FileManager.default.fileExists(atPath: path + "/go.mod") {
-            return Project(name: directory.lastPathComponent, path: path,
-                           units: [LaunchUnit(name: "Go 服务", command: "go run .")])
+        func project(_ title: String, _ command: String) -> Project {
+            Project(name: directory.lastPathComponent, path: path,
+                    units: [LaunchUnit(name: title, command: command)])
         }
-        if FileManager.default.fileExists(atPath: path + "/requirements.txt"),
-           FileManager.default.fileExists(atPath: path + "/main.py") {
-            return Project(name: directory.lastPathComponent, path: path,
-                           units: [LaunchUnit(name: "Python 服务", command: "python main.py")])
+
+        if let data = Discovery.text(path, "package.json").data(using: .utf8),
+           let package = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let scripts = package["scripts"] as? [String: Any],
+           let entry = ["dev", "start", "serve", "preview"].first(where: {
+               (scripts[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+           }) {
+            let explicit = (package["packageManager"] as? String)?.split(separator: "@").first.map(String.init)
+            let manager: String
+            if let explicit, ["npm", "pnpm", "yarn", "bun"].contains(explicit) { manager = explicit }
+            else if exists("pnpm-lock.yaml") { manager = "pnpm" }
+            else if exists("yarn.lock") { manager = "yarn" }
+            else if exists("bun.lockb") || exists("bun.lock") { manager = "bun" }
+            else { manager = "npm" }
+            return project("开发服务", (["npm", "bun"].contains(manager) ? manager + " run " : manager + " ") + entry)
         }
+        if exists("Cargo.toml"), exists("src/main.rs") || Discovery.text(path, "Cargo.toml").contains("[[bin]]") {
+            return project("Rust 服务", "cargo run")
+        }
+        if exists("go.mod") { return project("Go 服务", "go run .") }
+        let python = exists("uv.lock") ? "uv run python" : (exists(".venv/bin/python") ? ".venv/bin/python" : "python")
+        if exists("manage.py") { return project("Django", python + " manage.py runserver") }
+        if exists("requirements.txt") || exists("pyproject.toml") {
+            for file in ["main.py", "app.py", "server.py"] where exists(file) {
+                let source = Discovery.text(path, file)
+                if source.contains("app = FastAPI(") || source.contains("app=FastAPI(") {
+                    return project("FastAPI", python + " -m uvicorn " + String(file.dropLast(3)) + ":app --reload")
+                }
+                return project("Python 服务", python + " " + file)
+            }
+        }
+        if exists("server.js") { return project("Node.js 服务", "node server.js") }
+        if exists("index.html") { return project("静态预览", "python3 -m http.server --bind 127.0.0.1") }
         return nil
     }
 

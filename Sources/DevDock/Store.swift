@@ -15,7 +15,54 @@ final class ProjectStore: ObservableObject {
     @Published var revision = 0
     @Published var scanning = false
     @Published private var external: [UUID: [ProcessIdentity]] = [:]
-    @Published private var observedListeners: [UUID: [ProcessIdentity]] = [:]
+    @Published private(set) var services: [ExternalService] = []
+    @Published private(set) var events: [UUID: [ActivityEvent]] = [:]
+    @Published private(set) var samples: [RuntimeSample] = []
+    @Published private(set) var stoppingServices: Set<ProcessIdentity> = []
+    @Published var confirmation: StopConfirmation?
+    @Published private(set) var scanFailed = false
+
+    struct RuntimeSample: Equatable {
+        let projects: Int
+        let ports: Int
+        var byProject: [UUID: Counts] = [:]
+        struct Counts: Equatable { let units: Int; let ports: Int }
+    }
+
+    func portCount(_ project: Project) -> Int {
+        Set(browserEndpoints(project).compactMap { endpoint in
+            URL(string: endpoint.url).map { $0.port ?? ($0.scheme == "https" ? 443 : 80) }
+        }).count
+    }
+
+    /// Keep UI fixtures independent of other development servers running on this Mac.
+    func preparePreview(servers: [ExternalService] = []) {
+        services = servers
+        samples = [0, 0, 1, 1, 2, 2, 1, 1, 1, 2, 2, 3, 2, 2, 1, 1].enumerated().map { index, count in
+            RuntimeSample(projects: count, ports: [0, 0, 1, 2, 2, 4, 2, 3, 3, 4, 4, 6, 5, 3, 2, 2][index])
+        }
+    }
+
+    var unregistered: [ExternalService] { services.filter { $0.owner == nil } }
+    var portCount: Int {
+        var ports = Set(unregistered.flatMap(\.ports))
+        for project in projects {
+            for endpoint in browserEndpoints(project) {
+                if let url = URL(string: endpoint.url) { ports.insert(url.port ?? (url.scheme == "https" ? 443 : 80)) }
+            }
+        }
+        return ports.count
+    }
+
+    func services(for unit: LaunchUnit) -> [ExternalService] { services.filter { $0.owner == unit.id } }
+    func isExternal(_ unit: LaunchUnit) -> Bool { external[unit.id] != nil || !services(for: unit).isEmpty }
+    func isExternal(_ project: Project) -> Bool { project.enabledUnits.contains(where: isExternal) }
+
+    private func record(_ project: Project, _ message: String, failed: Bool = false) {
+        var recent = events[project.id] ?? []
+        recent.append(ActivityEvent(message: message, failed: failed))
+        events[project.id] = Array(recent.suffix(300))
+    }
 
     let support: URL
     var configURL: URL { support.appendingPathComponent("projects.json") }
@@ -140,20 +187,18 @@ final class ProjectStore: ObservableObject {
             for project in found where !projects.contains(where: { $0.path == project.path }) { projects.append(project) }
             do { try save() } catch { projects = previous; self.error = error.localizedDescription }
             scanning = false
-            if found.isEmpty { error = "未发现 dev、dev.sh、go-start 等入口或 package.json 的 dev 命令。可用“手动添加”配置项目。" }
+            if found.isEmpty { error = "没有发现可用的开发入口。可用“手动添加”配置启动命令。" }
         }
     }
 
     func isActive(_ project: Project) -> Bool { project.units.contains { isActive($0) } }
-    func isActive(_ unit: LaunchUnit) -> Bool {
-        canStop(unit) || observedListeners[unit.id]?.isEmpty == false
-    }
-    func canStop(_ unit: LaunchUnit) -> Bool { isManaged(unit) || external[unit.id]?.isEmpty == false }
-    func canStop(_ project: Project) -> Bool { project.units.contains { canStop($0) } }
-    func canRestart(_ project: Project) -> Bool { project.units.allSatisfy { observedListeners[$0.id]?.isEmpty != false } }
+    func isActive(_ unit: LaunchUnit) -> Bool { isManaged(unit) || isExternal(unit) }
+    func canStop(_ unit: LaunchUnit) -> Bool { isActive(unit) && services(for: unit).allSatisfy(\.canStop) }
+    func canStop(_ project: Project) -> Bool { isActive(project) && project.units.filter(isActive).allSatisfy(canStop) }
+    func canRestart(_ project: Project) -> Bool { canStop(project) }
     private func isManaged(_ unit: LaunchUnit) -> Bool {
         if ownedDetached[unit.id] != nil { return true }
-        if let command = commands[unit.id] { return !command.exited || kill(-command.pid, 0) == 0 }
+        if let command = commands[unit.id] { return !command.exited || command.groupAlive }
         return false
     }
 
@@ -161,7 +206,7 @@ final class ProjectStore: ObservableObject {
         if busy.contains(project.id) { return phases[project.id] ?? "处理中" }
         if isActive(project) {
             if notices[project.id] != nil { return "需要关注" }
-            if project.enabledUnits.contains(where: { observedListeners[$0.id]?.isEmpty == false }) { return "外部监听" }
+            if project.enabledUnits.contains(where: { !services(for: $0).isEmpty }) { return "外部监听" }
             if project.enabledUnits.contains(where: { external[$0.id]?.isEmpty == false }) { return "外部运行" }
             let endpoints = project.endpoints
             if endpoints.isEmpty { return "运行中" }
@@ -175,7 +220,16 @@ final class ProjectStore: ObservableObject {
     var activeCount: Int { projects.filter { isActive($0) }.count }
     var hasManagedServices: Bool { projects.contains { $0.units.contains(where: isManaged) } }
     private var managedRoots: Set<Int32> {
-        Set(commands.values.map(\.pid)).union(ownedDetached.values)
+        Set(commands.values.filter { !$0.exited || $0.groupAlive }.map(\.pid)).union(ownedDetached.values)
+    }
+
+    private func inventory(_ snapshot: ProcessSnapshot) async -> RuntimeInventory {
+        let configured = projects
+        let roots = managedRoots
+        let active = Set(configured.flatMap(\.units).filter(isManaged).map(\.id))
+        return await Task.detached(priority: .utility) {
+            RuntimeInventory(snapshot, projects: configured, managed: roots, managedUnits: active)
+        }.value
     }
 
     func launch(_ project: Project, only: UUID? = nil) {
@@ -183,12 +237,13 @@ final class ProjectStore: ObservableObject {
         busy.insert(project.id)
         notices[project.id] = nil
         phases[project.id] = "正在启动"
+        record(project, "请求启动")
         let token = UUID()
         operationTokens[project.id] = token
         operations[project.id] = Task {
             do { try await start(project, only: only) }
             catch is CancellationError { }
-            catch { notices[project.id] = error.localizedDescription }
+            catch { notices[project.id] = error.localizedDescription; record(project, error.localizedDescription, failed: true) }
             if operationTokens[project.id] == token {
                 busy.remove(project.id)
                 phases[project.id] = nil
@@ -201,7 +256,6 @@ final class ProjectStore: ObservableObject {
     private func start(_ project: Project, only: UUID?) async throws {
         try project.validate()
         if environment == nil { environment = await System.shellEnvironment() }
-        var foundExternal = false
         for unit in project.enabledUnits where only == nil || unit.id == only {
             try Task.checkCancellation()
             guard !isManaged(unit) else { continue }
@@ -210,16 +264,14 @@ final class ProjectStore: ObservableObject {
                 throw AppError.message("无法检查现有进程，请稍后重试。")
             }
             try Task.checkCancellation()
-            let running = externalProcesses(project, unit, in: snapshot, excluding: managedRoots)
-            let listening = snapshot.externalListeners(project, unit, projects: projects, excluding: managedRoots.union(running.map(\.pid)))
-            if !running.isEmpty || !listening.isEmpty {
-                external[unit.id] = running.isEmpty ? nil : running
-                observedListeners[unit.id] = listening.isEmpty ? nil : listening
-                foundExternal = true
+            let scan = await inventory(snapshot)
+            try Task.checkCancellation()
+            if scan.launchers[unit.id] != nil || !scan.listeners(for: unit).isEmpty {
+                record(project, "\(unit.name) 已在外部运行，跳过重复启动")
                 continue
             }
             external[unit.id] = nil
-            observedListeners[unit.id] = nil
+            services.removeAll { $0.owner == unit.id }
             if unit.detached, System.ownedPID(project: project, unit: unit) != nil {
                 throw AppError.message("\(unit.name) 的 PID 文件指向正在运行的进程，但无法确认归属。")
             }
@@ -233,6 +285,7 @@ final class ProjectStore: ObservableObject {
             let command = try RunningCommand(command: unit.command, directory: project.resolved(unit.directory),
                                              environment: environment ?? [:], logURL: newLogURL(project, unit), helperURL: helperURL)
             commands[unit.id] = command
+            record(project, "\(unit.name) 已启动 · PID \(command.pid)")
             ownershipVersion += 1
             discoveredEndpoints[unit.id] = nil
             for endpoint in unit.endpoints { endpointStates[endpoint.id] = .stopped }
@@ -270,7 +323,7 @@ final class ProjectStore: ObservableObject {
                     try Task.checkCancellation()
                     await refresh()
                     if unit.endpoints.allSatisfy({ endpointStates[$0.id] == .ready }) { ready = true; break }
-                    if !unit.detached, command.exited {
+                    if !unit.detached, command.exited, !command.groupAlive {
                         throw AppError.message("\(unit.name) 的启动脚本已退出（\(command.exitCode ?? -1)），请查看日志。")
                     }
                     try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -278,14 +331,84 @@ final class ProjectStore: ObservableObject {
                 if !ready { throw AppError.message("\(unit.name) 尚未通过服务检查，已启动的进程保留供排查。检查日志或点击停止。") }
             } else if !unit.detached {
                 try await Task.sleep(nanoseconds: 300_000_000)
-                if command.exited { throw AppError.message("启动脚本已退出（\(command.exitCode ?? -1)）。若脚本会自行后台运行，请在配置中启用后台模式并填写 PID、停止命令。") }
+                if command.exited, !command.groupAlive { throw AppError.message("启动脚本已退出（\(command.exitCode ?? -1)）。若脚本会自行后台运行，请在配置中启用后台模式并填写 PID、停止命令。") }
             }
         }
-        if foundExternal { await refresh() }
+        await refresh()
     }
 
-    func stop(_ project: Project, only: UUID? = nil, restart: Bool = false) {
-        guard !(busy.contains(project.id) && phases[project.id] == "正在停止") else { return }
+    private func selection(_ project: Project, only: UUID?) -> ExternalSelection {
+        let ids = Set(project.enabledUnits.filter { only == nil || $0.id == only }.map(\.id))
+        return ExternalSelection(roots: external.filter { ids.contains($0.key) },
+                                 services: services.filter { $0.owner.map(ids.contains) == true })
+    }
+
+    func requestStop(_ project: Project, only: UUID? = nil, restart: Bool = false) {
+        let selected = selection(project, only: only)
+        if selected.isEmpty {
+            stop(project, only: only, restart: restart, approved: selected)
+        } else {
+            let action = restart ? "停止并按项目配置重启" : "停止"
+            confirmation = StopConfirmation(title: "\(action)「\(project.name)」？",
+                details: "包含外部进程及其子进程。停止前会重新核对身份。\n\(selected.details)") { [weak self] in
+                self?.stop(project, only: only, restart: restart, approved: selected)
+            }
+        }
+    }
+
+    func requestStopAll() {
+        let targets = projects.filter { canStop($0) && !busy.contains($0.id) }.map { ($0, selection($0, only: nil)) }
+        let details = targets.map { project, picked in
+            picked.isEmpty ? project.name : "\(project.name) · 外部\n\(picked.details)"
+        }.joined(separator: "\n")
+        confirmation = StopConfirmation(title: "停止这 \(targets.count) 个项目？", details: details) { [weak self] in
+            for (project, selected) in targets { self?.stop(project, approved: selected) }
+        }
+    }
+
+    func requestStop(_ service: ExternalService) {
+        guard service.canStop else { return }
+        let related = services.filter { $0.launcher == service.launcher && $0.owner == service.owner }
+        confirmation = StopConfirmation(title: "停止「\(service.name)」的外部服务？",
+            details: "\(service.directory)\n" + related.map(\.summary).joined(separator: "\n") +
+                "\n将停止启动进程 \(service.launcher.pid) 及其服务子进程。") { [weak self] in
+            Task { await self?.stopServices(related) }
+        }
+    }
+
+    func stopServices(_ selected: [ExternalService]) async {
+        guard let first = selected.first, selected.allSatisfy({ $0.owner == first.owner && $0.canStop && $0.launcher == first.launcher }),
+              !stoppingServices.contains(first.launcher), !shuttingDown else { return }
+        stoppingServices.insert(first.launcher)
+        defer { stoppingServices.remove(first.launcher) }
+        guard let snapshot = await System.processSnapshot() else { error = "无法获取进程列表，请重试。"; return }
+        let scan = await inventory(snapshot)
+        let current = scan.services.filter { $0.launcher == first.launcher }
+        guard selected.count == current.count, selected.allSatisfy({ item in current.contains(where: item.matches) }),
+              first.launcher.isAlive else {
+            error = "服务身份或监听端口已变化。请刷新后再确认。"
+            await refresh()
+            return
+        }
+        if let project = projects.first(where: { $0.units.contains { $0.id == first.owner } }) {
+            guard !busy.contains(project.id) else { error = "项目正在执行其他操作。"; return }
+            record(project, "请求停止外部服务 · \(first.summary)")
+        }
+        if !(await System.stopExternal([first.launcher], in: snapshot)) {
+            error = "服务未能完全退出，请检查启动器或进程权限。"
+        }
+        await refresh()
+        if scanFailed {
+            error = "无法复核服务状态，请刷新。"
+        } else if services.contains(where: { current in selected.contains { $0.directory == current.directory && !$0.ports.filter(current.ports.contains).isEmpty } }) {
+            error = "该目录仍有服务监听原端口，可能已由其他工具重新启动。"
+        }
+    }
+
+    func stop(_ project: Project, only: UUID? = nil, restart: Bool = false, approved: ExternalSelection? = nil) {
+        guard projects.contains(project), !shuttingDown, phases[project.id] != "正在停止" else { return }
+        let approved = approved ?? selection(project, only: only)
+        record(project, restart ? "请求重启" : "请求停止")
         let previous = operations[project.id]
         previous?.cancel()
         busy.insert(project.id)
@@ -296,7 +419,9 @@ final class ProjectStore: ObservableObject {
             await previous?.value
             busy.insert(project.id)
             phases[project.id] = "正在停止"
-            await stopUnits(project, only: only)
+            await stopUnits(project, only: only, approved: approved)
+            if let message = notices[project.id] { record(project, message, failed: true) }
+            else { record(project, only == nil ? "项目已停止" : "启动项已停止") }
             if operationTokens[project.id] == token {
                 busy.remove(project.id)
                 phases[project.id] = nil
@@ -308,53 +433,51 @@ final class ProjectStore: ObservableObject {
         operations[project.id] = operation
     }
 
-    private func stopUnits(_ project: Project, only: UUID?, includeExternal: Bool = true) async {
+    private func stopUnits(_ project: Project, only: UUID?, approved: ExternalSelection? = nil) async {
         ownershipVersion += 1
         notices[project.id] = nil
         for unit in project.units.reversed() where only == nil || unit.id == only {
+            let selected = approved?.forUnit(unit.id)
             var outside: ProcessIdentity?
             let supervised = Discovery.autoGameEntry(in: project.resolved(unit.directory), unit: unit) != nil
-            if supervised, (includeExternal && unit.enabled) || isManaged(unit) {
+            if selected?.isEmpty == false || (supervised && isManaged(unit)) {
                 guard let snapshot = await System.processSnapshot() else {
                     notices[project.id] = "无法核对 \(unit.name) 的进程，请稍后重试。"
                     continue
                 }
-                var launchers = includeExternal && unit.enabled ? externalProcesses(project, unit, in: snapshot, excluding: managedRoots) : []
-                if let command = commands[unit.id], !command.exited {
-                    guard let root = ProcessIdentity(command.pid) else {
-                        notices[project.id] = "无法核对 \(unit.name) 的启动进程，请稍后重试。"
+                var launchers: [ProcessIdentity] = []
+                if let selected, !selected.isEmpty {
+                    let scan = await inventory(snapshot)
+                    var current = ExternalSelection(roots: [:], services: scan.listeners(for: unit))
+                    current.roots[unit.id] = scan.launchers[unit.id]
+                    guard selected.matches(current), selected.services.allSatisfy({ service in
+                        scan.services.allSatisfy { $0.launcher != service.launcher || $0.owner == unit.id }
+                    }) else {
+                        notices[project.id] = "\(unit.name) 的外部进程、端口或归属已变化，请刷新后再确认。"
                         continue
                     }
-                    launchers.append(root)
+                    launchers = selected.roots[unit.id] ?? []
+                    launchers += Set(selected.services.map(\.launcher))
                 }
-                if launchers.isEmpty, !snapshot.externalListeners(project, unit, projects: projects, excluding: managedRoots).isEmpty {
-                    notices[project.id] = "\(unit.name) 在外部监听，请使用原启动方式停止，再从 DevDock 启动。"
-                    continue
-                }
-                guard await System.stopExternal(launchers, in: snapshot, supervised: true) else {
-                    notices[project.id] = "\(unit.name) 仍在安全收尾，或无法确认唯一的启动器。未强制结束。"
-                    continue
-                }
-            } else if includeExternal, unit.enabled, !isManaged(unit) {
-                guard let snapshot = await System.processSnapshot() else {
-                    notices[project.id] = "无法核对 \(unit.name) 的进程，请稍后重试。"
-                    continue
-                }
-                let running = externalProcesses(project, unit, in: snapshot, excluding: managedRoots)
-                if running.isEmpty, !snapshot.externalListeners(project, unit, projects: projects, excluding: managedRoots).isEmpty {
-                    notices[project.id] = "\(unit.name) 在外部监听，请使用原启动方式停止，再从 DevDock 启动。"
-                    continue
-                }
-                if unit.detached {
-                    outside = running.first
-                } else if !running.isEmpty, !(await System.stopExternal(running, in: snapshot)) {
+                if supervised {
+                    if let command = commands[unit.id], !command.exited, let root = ProcessIdentity(command.pid) {
+                        launchers.append(root)
+                    }
+                    guard !launchers.isEmpty, await System.stopExternal(launchers, in: snapshot, supervised: true) else {
+                        notices[project.id] = "\(unit.name) 仍在安全收尾，或无法确认唯一的启动器。未强制结束。"
+                        continue
+                    }
+                } else if unit.detached {
+                    outside = launchers.first
+                } else if !launchers.isEmpty, !(await System.stopExternal(launchers, in: snapshot)) {
                     notices[project.id] = "\(unit.name) 的外部进程尚未停止。"
                     continue
                 }
             }
             if unit.detached {
-                // Stop the launcher first, so it cannot create a daemon after cleanup.
-                if let command = commands[unit.id] { await command.stop() }
+                // Respect the configured stop protocol before cleaning up a completed
+                // launcher's group. A still-running launcher must not spawn a new daemon.
+                if let command = commands[unit.id], !command.exited { await command.stop() }
                 if let pid = outside?.pid ?? ownedDetached[unit.id] ?? (commands[unit.id] != nil ? System.ownedPID(project: project, unit: unit) : nil) {
                     if System.ownedPID(project: project, unit: unit) == pid, outside?.isAlive != false {
                         do {
@@ -379,17 +502,18 @@ final class ProjectStore: ObservableObject {
                     }
                     ownedDetached[unit.id] = nil
                 }
+                if let command = commands[unit.id], command.groupAlive { await command.stop() }
             } else if !supervised, let command = commands[unit.id] { await command.stop() }
             commands[unit.id] = nil
             external[unit.id] = nil
-            observedListeners[unit.id] = nil
+            services.removeAll { $0.owner == unit.id }
             discoveredEndpoints[unit.id] = nil
             ownershipVersion += 1
         }
         await refresh()
-        if includeExternal, notices[project.id] == nil,
-           project.units.contains(where: { (only == nil || $0.id == only) && observedListeners[$0.id]?.isEmpty == false }) {
-            notices[project.id] = "仍有服务在外部监听，请使用原启动方式停止。"
+        if approved != nil, notices[project.id] == nil,
+           scanFailed || project.units.contains(where: { (only == nil || $0.id == only) && isActive($0) }) {
+            notices[project.id] = scanFailed ? "无法复核停止结果，请刷新。" : "仍有进程在运行，可能由外部工具重新启动。请核对后再操作。"
         }
     }
 
@@ -400,7 +524,7 @@ final class ProjectStore: ObservableObject {
         for operation in pending { operation.cancel() }
         for operation in pending { await operation.value }
         for project in projects where project.units.contains(where: isManaged) {
-            await stopUnits(project, only: nil, includeExternal: false)
+            await stopUnits(project, only: nil)
         }
     }
 
@@ -417,16 +541,8 @@ final class ProjectStore: ObservableObject {
         if ownedDetached[unit] != pid { ownedDetached[unit] = pid; ownershipVersion += 1 }
     }
 
-    private func externalProcesses(_ project: Project, _ unit: LaunchUnit, in snapshot: ProcessSnapshot, excluding roots: Set<Int32>) -> [ProcessIdentity] {
-        let found = snapshot.externalProcesses(project, unit, excluding: roots)
-        let stillRunning = (external[unit.id] ?? []).filter {
-            $0.isAlive && !roots.contains($0.pid) && !found.contains($0)
-        }
-        return (found + stillRunning).sorted { $0.pid < $1.pid }
-    }
-
     private func ownedPIDs(_ project: Project, _ unit: LaunchUnit, in snapshot: ProcessSnapshot, external: [ProcessIdentity], observed: [ProcessIdentity]) -> Set<Int32> {
-        let group = commands[unit.id].map(\.pid)
+        let group = commands[unit.id].flatMap { $0.groupAlive ? $0.pid : nil }
         let daemon = ownedDetached[unit.id].flatMap { System.ownedPID(project: project, unit: unit) == $0 ? $0 : nil }
         var pids = snapshot.ownedPIDs(group: group, daemon: daemon)
         for run in external { pids.formUnion(snapshot.ownedPIDs(group: nil, daemon: run.pid)) }
@@ -439,23 +555,20 @@ final class ProjectStore: ObservableObject {
         let version = ownershipVersion
         let scannedProjects = projects
         guard let before = await System.processSnapshot() else {
-            if ticket == refreshTicket { endpointStates = [:]; endpointActivity = [:]; discoveredEndpoints = [:]; observedListeners = [:] }
+            if ticket == refreshTicket { invalidateScan() }
             return
         }
-        var outside: [UUID: [ProcessIdentity]] = [:]
-        var observed: [UUID: [ProcessIdentity]] = [:]
+        let initial = await inventory(before)
         var probes: [Endpoint] = []
-        let roots = managedRoots
         for project in scannedProjects {
-            for unit in project.enabledUnits {
-                let running = isManaged(unit) ? [] : externalProcesses(project, unit, in: before, excluding: roots)
-                if !running.isEmpty { outside[unit.id] = running }
-                let listening = before.externalListeners(project, unit, projects: scannedProjects, excluding: roots.union(running.map(\.pid)))
-                if !listening.isEmpty { observed[unit.id] = listening }
-                let owned = ownedPIDs(project, unit, in: before, external: running, observed: listening)
+            for unit in project.enabledUnits where !unit.endpoints.isEmpty {
+                let owned = ownedPIDs(project, unit, in: before, external: initial.launchers[unit.id] ?? [],
+                                      observed: initial.listeners(for: unit).map(\.id))
                 probes += unit.endpoints.filter { before.state(for: $0, owned: owned) == .listening }
             }
         }
+        var probeOwners: [String: Set<ProcessIdentity>] = [:]
+        for endpoint in probes { probeOwners[endpoint.id] = before.identities(for: endpoint) }
         let responses = await withTaskGroup(of: (String, Bool).self) { group in
             for endpoint in probes { group.addTask { (endpoint.id, await System.healthy(endpoint)) } }
             var values: [String: Bool] = [:]
@@ -465,26 +578,29 @@ final class ProjectStore: ObservableObject {
         // Recheck ownership after HTTP: another process may have taken over the port meanwhile.
         let finalSnapshot = probes.isEmpty ? before : await System.processSnapshot()
         guard ticket == refreshTicket, version == ownershipVersion, scannedProjects == projects else { return }
-        guard let after = finalSnapshot else { endpointStates = [:]; endpointActivity = [:]; discoveredEndpoints = [:]; observedListeners = [:]; return }
+        guard let after = finalSnapshot else { invalidateScan(); return }
+        let scan = probes.isEmpty ? initial : await inventory(after)
+        guard ticket == refreshTicket, version == ownershipVersion, scannedProjects == projects else { return }
+        scanFailed = false
+        let outside = scan.launchers
         var states: [String: EndpointState] = [:]
         var activity: [String: EndpointActivity] = [:]
         var discovered: [UUID: [Endpoint]] = [:]
-        func record(_ endpoint: Endpoint, owned: Set<Int32>, checkHTTP: Bool) {
+        func recordEndpoint(_ endpoint: Endpoint, owned: Set<Int32>, checkHTTP: Bool) {
             let state = after.state(for: endpoint, owned: owned)
-            states[endpoint.id] = checkHTTP && state == .listening ? (responses[endpoint.id] == true ? .ready : .unready) : state
+            if checkHTTP, state == .listening, let expected = probeOwners[endpoint.id], expected == after.identities(for: endpoint) {
+                states[endpoint.id] = responses[endpoint.id] == true ? .ready : .unready
+            } else {
+                states[endpoint.id] = state
+            }
             if state.isOwned { activity[endpoint.id] = after.activity(for: endpoint, owned: owned) }
         }
         for project in scannedProjects {
             for unit in project.enabledUnits {
-                let running = probes.isEmpty ? (outside[unit.id] ?? []) :
-                    (isManaged(unit) ? [] : externalProcesses(project, unit, in: after, excluding: roots))
-                outside[unit.id] = running.isEmpty ? nil : running
-                let listening = probes.isEmpty ? (observed[unit.id] ?? []) :
-                    after.externalListeners(project, unit, projects: scannedProjects, excluding: roots.union(running.map(\.pid)))
-                observed[unit.id] = listening.isEmpty ? nil : listening
-                let owned = ownedPIDs(project, unit, in: after, external: running, observed: listening)
+                let owned = ownedPIDs(project, unit, in: after, external: outside[unit.id] ?? [],
+                                      observed: scan.listeners(for: unit).map(\.id))
                 for endpoint in unit.endpoints {
-                    record(endpoint, owned: owned, checkHTTP: true)
+                    recordEndpoint(endpoint, owned: owned, checkHTTP: true)
                 }
                 var addresses = Set<String>()
                 for listener in after.listeners where owned.contains(listener.pid) {
@@ -494,7 +610,29 @@ final class ProjectStore: ObservableObject {
                     let endpoint = Endpoint(id: "runtime-\(unit.id)-\(url)", name: listener.name + " · 自动发现", url: url, healthURL: url)
                     discovered[unit.id, default: []].append(endpoint)
                     // Discovery proves a TCP listener, not that an unknown service is HTTP-ready.
-                    record(endpoint, owned: owned, checkHTTP: false)
+                    recordEndpoint(endpoint, owned: owned, checkHTTP: false)
+                }
+            }
+        }
+        for project in projects {
+            for unit in project.enabledUnits {
+                let old = services(for: unit)
+                let fresh = scan.listeners(for: unit)
+                for service in fresh where !old.contains(service) {
+                    record(project, "发现外部服务 · \(service.summary)")
+                }
+                for service in old where !fresh.contains(where: { $0.id == service.id }) {
+                    record(project, "外部监听结束 · PID \(service.id.pid)")
+                }
+                if let roots = outside[unit.id], roots != external[unit.id] {
+                    record(project, "\(unit.name) 外部启动 · PID " + roots.map { String($0.pid) }.joined(separator: ", "))
+                }
+                for endpoint in unit.endpoints + (discovered[unit.id] ?? []) {
+                    if let state = states[endpoint.id], endpointStates[endpoint.id] != state,
+                       endpointStates[endpoint.id] != nil || state != .stopped {
+                        let port = URL(string: endpoint.url)?.port.map { " :\($0)" } ?? ""
+                        record(project, "\(endpoint.name)\(port) · \(state.label)", failed: state == .unready)
+                    }
                 }
             }
         }
@@ -502,16 +640,17 @@ final class ProjectStore: ObservableObject {
         if activity != endpointActivity { endpointActivity = activity }
         if discovered != discoveredEndpoints { discoveredEndpoints = discovered }
         if outside != external { external = outside }
-        if observed != observedListeners { observedListeners = observed }
+        if scan.services != services { services = scan.services }
         for project in projects where !busy.contains(project.id) {
+            let previousNotice = notices[project.id]
             for unit in project.units {
                 if let pid = ownedDetached[unit.id], System.ownedPID(project: project, unit: unit) != pid {
                     ownedDetached[unit.id] = nil
                     ownershipVersion += 1
                     notices[project.id] = "\(unit.name) 的后台进程已退出，请查看日志。"
                 }
-                if let command = commands[unit.id], !unit.detached, command.exited {
-                    if outside[unit.id] != nil || observed[unit.id] != nil {
+                if let command = commands[unit.id], !unit.detached, command.exited, !command.groupAlive {
+                    if isExternal(unit) {
                         commands[unit.id] = nil
                         ownershipVersion += 1
                         if project.enabledUnits.count == 1 { notices[project.id] = nil }
@@ -521,8 +660,23 @@ final class ProjectStore: ObservableObject {
                 }
                 if let message = commands[unit.id]?.sink.failure { notices[project.id] = "日志写入失败：\(message)" }
             }
+            if let notice = notices[project.id], notice != previousNotice { record(project, notice, failed: true) }
         }
+        var sample = RuntimeSample(projects: activeCount, ports: portCount)
+        for project in projects {
+            sample.byProject[project.id] = .init(units: project.enabledUnits.filter(isActive).count, ports: portCount(project))
+        }
+        samples = Array((samples + [sample]).suffix(40))
         revision += 1
+    }
+
+    private func invalidateScan() {
+        endpointStates = [:]
+        endpointActivity = [:]
+        discoveredEndpoints = [:]
+        services = []
+        external = [:]
+        scanFailed = true
     }
 
     private func newLogURL(_ project: Project, _ unit: LaunchUnit, suffix: String = "start") -> URL {
@@ -538,26 +692,45 @@ final class ProjectStore: ObservableObject {
         return folder.appendingPathComponent("\(stamp)-\(suffix)-\(UUID().uuidString.prefix(4)).log")
     }
 
-    func logSources(_ project: Project) -> [(name: String, url: URL)] {
-        var sources: [(String, URL)] = []
+    func logSources(_ project: Project) -> [LogSource] {
+        var live: [LogSource] = []
+        var archive: [(Date, LogSource)] = []
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm:ss"
         for unit in project.units {
-            if !unit.logFile.isEmpty { sources.append((unit.name + " · 服务日志", URL(fileURLWithPath: project.resolved(unit.logFile)))) }
+            if !unit.logFile.isEmpty {
+                let url = URL(fileURLWithPath: project.resolved(unit.logFile))
+                let source = LogSource(name: unit.name + " · 服务日志", url: url)
+                if isActive(unit), FileManager.default.fileExists(atPath: url.path) { live.append(source) }
+                else { archive.append((.distantFuture, source)) }
+            }
+            let redirects = services(for: unit).flatMap(\.logFiles) + (external[unit.id] ?? []).flatMap(System.redirectedLogs)
+            for file in redirects {
+                live.append(LogSource(name: unit.name + " · 外部输出 · " + file.lastPathComponent, url: file))
+            }
+            if isManaged(unit), let command = commands[unit.id], !command.exited || command.groupAlive {
+                live.append(LogSource(name: unit.name + " · 实时输出", url: command.sink.url))
+            }
             let folder = logsURL.appendingPathComponent(project.id.uuidString).appendingPathComponent(unit.id.uuidString)
-            if let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
-                for file in files.sorted(by: {
-                    if ($0.pathExtension == "previous") != ($1.pathExtension == "previous") { return $0.pathExtension != "previous" }
-                    return $0.lastPathComponent > $1.lastPathComponent
-                }) {
-                    sources.append((unit.name + " · " + file.lastPathComponent, file))
-                }
+            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? []
+            for file in files where ["log", "previous"].contains(file.pathExtension) {
+                let date = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+                let type = file.lastPathComponent.contains("-stop-") ? "停止" : "启动"
+                let title = "\(unit.name) · \(type) · \(formatter.string(from: date))" + (file.pathExtension == "previous" ? " · 上一卷" : "")
+                archive.append((date, LogSource(name: title, url: file)))
             }
         }
-        return sources
+        var seen = Set<String>()
+        return (live + [.events] + archive.sorted { $0.0 > $1.0 }.map(\.1)).filter { seen.insert($0.id).inserted }
     }
 
-    func startedAt(_ project: Project) -> Date? { project.units.compactMap { commands[$0.id]?.started }.min() }
+    func startedAt(_ project: Project) -> Date? {
+        project.units.filter(isActive).compactMap { unit in
+            commands[unit.id]?.started ?? external[unit.id]?.first?.started ?? services(for: unit).first?.id.started
+        }.min()
+    }
     func processID(_ unit: LaunchUnit) -> Int32? {
         ownedDetached[unit.id] ?? commands[unit.id].flatMap { $0.exited ? nil : $0.pid }
-            ?? external[unit.id]?.first?.pid ?? observedListeners[unit.id]?.first?.pid
+            ?? external[unit.id]?.first?.pid ?? services(for: unit).first?.id.pid
     }
 }

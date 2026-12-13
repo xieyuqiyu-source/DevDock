@@ -13,7 +13,7 @@ final class DevDockTests {
     }
 
     var helper: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".build/debug/DevDock")
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["DEVDOCK_TEST_HELPER"]!)
     }
 
     func testSoftwareUpdate() throws {
@@ -34,7 +34,9 @@ final class DevDockTests {
         }
         let root = try temp()
         let source = root.appendingPathComponent("temporary")
-        let target = root.appendingPathComponent("DevDock.zip")
+        let target = try update.cachedArchive(in: root)
+        try equal(target.lastPathComponent, "DevDock-v0.10.0-macOS.zip")
+        try expect(FileManager.default.fileExists(atPath: target.deletingLastPathComponent().path))
         try Data("abc".utf8).write(to: source)
         try update.saveVerified(source, to: target)
         try equal(try Data(contentsOf: target), Data("abc".utf8))
@@ -151,6 +153,287 @@ final class DevDockTests {
         try equal(Discovery.project(at: python)?.units.first?.command, "python main.py")
         try "echo launch".write(to: python.appendingPathComponent("dev"), atomically: true, encoding: .utf8)
         try equal(Discovery.project(at: python)?.units.first?.command, "./dev")
+    }
+
+    func testAdditionalEntryPoints() throws {
+        let js = try temp()
+        let package = js.appendingPathComponent("package.json")
+        try #"{"packageManager":"yarn@4.5.0","scripts":{"start":"node app.js"}}"#.write(to: package, atomically: true, encoding: .utf8)
+        try equal(Discovery.project(at: js)?.units.first?.command, "yarn start")
+        try #"{"packageManager":"npm;bad","scripts":{"serve":"vite"}}"#.write(to: package, atomically: true, encoding: .utf8)
+        try "".write(to: js.appendingPathComponent("bun.lock"), atomically: true, encoding: .utf8)
+        try equal(Discovery.project(at: js)?.units.first?.command, "bun run serve")
+        let python = try temp()
+        try "".write(to: python.appendingPathComponent("pyproject.toml"), atomically: true, encoding: .utf8)
+        try "app = FastAPI()".write(to: python.appendingPathComponent("app.py"), atomically: true, encoding: .utf8)
+        try equal(Discovery.project(at: python)?.units.first?.command, "python -m uvicorn app:app --reload")
+        let rust = try temp()
+        try "[package]".write(to: rust.appendingPathComponent("Cargo.toml"), atomically: true, encoding: .utf8)
+        try expectNil(Discovery.project(at: rust))
+        try FileManager.default.createDirectory(at: rust.appendingPathComponent("src"), withIntermediateDirectories: true)
+        try "fn main() {}".write(to: rust.appendingPathComponent("src/main.rs"), atomically: true, encoding: .utf8)
+        try equal(Discovery.project(at: rust)?.units.first?.command, "cargo run")
+    }
+
+    func testUnregisteredServiceAndStaleConfirmation() async throws {
+        let workspace = try temp()
+        let directory = workspace.appendingPathComponent("含 空格")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let log = workspace.appendingPathComponent("external.log")
+        let command = "exec /usr/bin/python3 -u -m http.server 0 --bind 127.0.0.1 --directory '含 空格' > external.log 2>&1"
+        let first = try RunningCommand(command: command, directory: workspace.path, environment: ProcessInfo.processInfo.environment,
+                                       logURL: workspace.appendingPathComponent("capture.log"), helperURL: helper)
+        let store = ProjectStore(support: workspace.appendingPathComponent("support"), helperURL: helper, seed: false, monitor: false)
+        var next: RunningCommand?
+        do {
+            for _ in 0..<100 where !tailText(log).contains("Serving HTTP") { try await Task.sleep(nanoseconds: 70_000_000) }
+            await store.refresh()
+            let item = try unwrap(store.unregistered.first { $0.id.pid == first.pid })
+            try equal(item.directory, System.canonicalPath(directory.path))
+            try expect(item.canStop)
+            try equal(item.logFiles.map(\.lastPathComponent), ["external.log"])
+            try expect(store.projects.isEmpty)
+            let port = try unwrap(item.ports.first)
+            try equal(item.suggestedCommand, "python3 -m http.server \(port) --bind 127.0.0.1")
+            store.requestStop(item)
+            try expect(store.confirmation?.details.contains(String(port)) == true)
+            await first.stop()
+            try Data().write(to: log)
+            let replacement = try RunningCommand(command: command.replacingOccurrences(of: "server 0", with: "server \(port)"),
+                directory: workspace.path, environment: ProcessInfo.processInfo.environment,
+                logURL: workspace.appendingPathComponent("capture2.log"), helperURL: helper)
+            next = replacement
+            for _ in 0..<100 where !tailText(log).contains("Serving HTTP") { try await Task.sleep(nanoseconds: 70_000_000) }
+            await store.stopServices([item])
+            try expectNotNil(store.error)
+            try expectFalse(replacement.exited)
+            let fresh = try unwrap(store.unregistered.first { $0.id.pid == replacement.pid })
+            try different(fresh.id, item.id)
+            try equal(fresh.ports, item.ports)
+            store.error = nil
+            await store.stopServices([fresh])
+            try expectNil(store.error)
+            try expect(replacement.exited)
+            try expectFalse(store.unregistered.contains { $0.id == fresh.id })
+        } catch {
+            await first.stop()
+            await next?.stop()
+            throw error
+        }
+    }
+
+    func testTargetedExternalStopAndRestart() async throws {
+        let root = try temp()
+        let script = """
+        import socket, subprocess, signal, sys
+        from pathlib import Path
+        listener = socket.socket()
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        child = subprocess.Popen(['/bin/sleep', '60'], start_new_session=True)
+        Path(sys.argv[1]).write_text(str(child.pid))
+        signal.pause()
+        """
+        try script.write(to: root.appendingPathComponent("server.py"), atomically: true, encoding: .utf8)
+        func server(_ name: String) throws -> RunningCommand {
+            try RunningCommand(command: "/usr/bin/python3 server.py " + name, directory: root.path,
+                environment: ProcessInfo.processInfo.environment, logURL: root.appendingPathComponent(name + ".log"), helperURL: helper)
+        }
+        let first = try server("one")
+        let second = try server("two")
+        let unit = LaunchUnit(name: "预览", command: "echo restarted > restarted; exec /bin/sleep 60")
+        let project = Project(name: "独立服务", path: root.path, units: [unit])
+        let store = ProjectStore(support: root.appendingPathComponent("support"), helperURL: helper, seed: false, monitor: false)
+        do {
+            try store.update(project)
+            for _ in 0..<100 where !FileManager.default.fileExists(atPath: root.appendingPathComponent("two").path) ||
+                !FileManager.default.fileExists(atPath: root.appendingPathComponent("one").path) {
+                try await Task.sleep(nanoseconds: 70_000_000)
+            }
+            let a = try unwrap(Int32(try String(contentsOf: root.appendingPathComponent("one"), encoding: .utf8)))
+            let b = try unwrap(Int32(try String(contentsOf: root.appendingPathComponent("two"), encoding: .utf8)))
+            let childA = try unwrap(ProcessIdentity(a))
+            let childB = try unwrap(ProcessIdentity(b))
+            defer {
+                if childA.isAlive { kill(a, SIGTERM) }
+                if childB.isAlive { kill(b, SIGTERM) }
+            }
+            await store.refresh()
+            try equal(store.services(for: unit).count, 2)
+            try equal(store.logSources(project).first, .events)
+            let item = try unwrap(store.services(for: unit).first { $0.id.pid == first.pid })
+            try equal(item.suggestedCommand, "python3 server.py")
+            await store.stopServices([item])
+            try expectNil(store.error)
+            try expectFalse(childA.isAlive)
+            try expect(childB.isAlive)
+            try expect(first.exited && !second.exited)
+            try equal(store.services(for: unit).count, 1)
+            store.requestStop(project, restart: true)
+            let confirmed = try unwrap(store.confirmation)
+            confirmed.action()
+            try await waitUntilIdle(store, project)
+            try expectNil(store.notices[project.id])
+            try expectFalse(childB.isAlive)
+            try expect(second.exited && store.hasManagedServices)
+            try expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("restarted").path))
+            try expect(store.events[project.id]?.contains { $0.message.contains("请求重启") } == true)
+            await store.shutdown()
+        } catch {
+            await first.stop()
+            await second.stop()
+            await store.shutdown()
+            throw error
+        }
+    }
+
+    func testLogLevelsAndRollingTail() throws {
+        try equal(LogLevel.parse("[INFO] error count: 0"), .info)
+        try equal(LogLevel.parse("0 errors, 0 warnings"), .info)
+        try equal(LogLevel.parse(#"{"level":"warn","msg":"not an error"}"#), .warning)
+        try equal(LogLevel.parse(#"{"level":50,"msg":"oops"}"#), .error)
+        try equal(LogLevel.parse("TypeError: foo is undefined"), .error)
+        try equal(LogLevel.parse("[DEBUG] ready"), .debug)
+        try equal(LogPage.clean("10%\r20%\r100%"), "100%")
+        let file = try temp().appendingPathComponent("run.log")
+        try "something\n\u{1B}[31mERROR 中文\u{1B}[0m\nlast\n".write(to: file, atomically: true, encoding: .utf8)
+        let page = try unwrap(LogPage.read(file))
+        try equal(page.lines[1].text, "ERROR 中文")
+        try expectNil(LogPage.read(file, previous: page.signature))
+        let tail = try unwrap(LogPage.read(file, limit: 14))
+        try expect(tail.truncated)
+        try equal(tail.lines.last?.id, page.lines.last?.id)
+        try expect(LogPage.read(URL(fileURLWithPath: "/dev/null"))?.issue != nil)
+        try Data(repeating: 10, count: 100_000).write(to: file)
+        try equal(LogPage.read(file)?.lines.count, AppConfiguration.logTailLines)
+        try "first\nsecond\n".write(to: file, atomically: true, encoding: .utf8)
+        try equal(LogPage.read(file, limit: 7)?.lines.map(\.text), ["second"])
+    }
+
+    func testFlClashBreakpointsAndContrast() throws {
+        func layout(_ width: CGFloat) -> DockLayout { DockLayout(size: CGSize(width: width, height: 850)) }
+        try expect(layout(600).phone)
+        try equal(layout(601).rail, 68)
+        try equal(layout(840).rail, 68)
+        try equal(layout(841).rail, 220)
+        try equal(layout(747).columns, 1)
+        try equal(layout(748).columns, 2)
+        try equal(layout(1119).columns, 2)
+        try equal(layout(1120).columns, 4)
+        try expect(layout(1120).compact)
+        try expectFalse(layout(1340).compact)
+        func luminance(_ color: Color) -> Double {
+            let c = NSColor(color).usingColorSpace(.sRGB)!
+            func linear(_ n: CGFloat) -> Double { n < 0.04045 ? n / 12.92 : pow((n + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(c.redComponent) + 0.7152 * linear(c.greenComponent) + 0.0722 * linear(c.blueComponent)
+        }
+        let pairs: [(Color, Color)] = [(ModernTheme.textPrimary, ModernTheme.background), (ModernTheme.textSecondary, ModernTheme.surface),
+            (ModernTheme.primary, ModernTheme.primarySoft), (ModernTheme.onFill, ModernTheme.fill),
+            (ModernTheme.success, ModernTheme.successBg), (ModernTheme.warning, ModernTheme.warningBg), (ModernTheme.danger, ModernTheme.dangerBg)]
+        let defaults = UserDefaults.standard
+        let old = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(old, forName: UserDefaults.argumentDomain) }
+        for mode in [ThemeMode.light, .dark, .black] {
+            for seed in Seed.allCases {
+                defaults.setVolatileDomain(["theme": mode.rawValue, "seed": seed.rawValue], forName: UserDefaults.argumentDomain)
+                var lowest = Double.infinity
+                mode.appearance?.performAsCurrentDrawingAppearance {
+                    for (foreground, background) in pairs {
+                        let a = luminance(foreground), b = luminance(background)
+                        lowest = min(lowest, (max(a,b) + 0.05) / (min(a,b) + 0.05))
+                    }
+                }
+                try expect(lowest >= 4.5, "\(mode.rawValue) \(seed.rawValue) contrast \(lowest)")
+            }
+        }
+    }
+
+    func testManagedNewSessionCleanup() async throws {
+        let root = try temp()
+        let program = """
+        from pathlib import Path
+        import subprocess, signal
+        child = subprocess.Popen(['/bin/sleep', '60'], start_new_session=True)
+        Path("worker.pid").write_text(str(child.pid))
+        signal.pause()
+        """
+        try program.write(to: root.appendingPathComponent("worker.py"), atomically: true, encoding: .utf8)
+        let command = try RunningCommand(command: "/usr/bin/python3 worker.py", directory: root.path,
+            environment: ProcessInfo.processInfo.environment, logURL: root.appendingPathComponent("run.log"), helperURL: helper)
+        let path = root.appendingPathComponent("worker.pid")
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: path.path) { try await Task.sleep(nanoseconds: 70_000_000) }
+        let child = try unwrap(ProcessIdentity(try unwrap(Int32(try String(contentsOf: path, encoding: .utf8)))))
+        defer { if child.isAlive { kill(child.pid, SIGTERM) } }
+        try different(getpgid(child.pid), command.pid)
+        await command.stop()
+        try expectFalse(child.isAlive)
+        try expect(command.exited)
+    }
+
+    func testNPMProcessTreeIfInstalled() async throws {
+        let available = try await System.capture("/bin/sh", ["-c", "command -v npm && command -v node"])
+        guard available.status == 0 else { print("SKIP npm integration (Node or npm not installed)"); return }
+        let root = try temp()
+        let package = #"{"name":"isolated-server","version":"1.0.0","scripts":{"dev":"node node_modules/concurrently/dist/bin/index.js"}}"#
+        let supervisor = root.appendingPathComponent("node_modules/concurrently/dist/bin/index.js")
+        let watcher = root.appendingPathComponent("node_modules/tsx/dist/cli.mjs")
+        for file in [supervisor, watcher] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try """
+        const spawn = require('node:child_process').spawn;
+        spawn(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'watch', 'server.js']);
+        spawn(process.execPath, ['server.js', 'second.pid']);
+        """.write(to: supervisor, atomically: true, encoding: .utf8)
+        try """
+        import {spawn} from 'node:child_process';
+        spawn(process.execPath, ['server.js', 'listener.pid']);
+        """.write(to: watcher, atomically: true, encoding: .utf8)
+        let script = """
+        const server = require('node:http').createServer((req,res) => res.end("ok"));
+        server.listen(0, '127.0.0.1', () => require('node:fs').writeFileSync(process.argv[2], String(process.pid)));
+        """
+        try package.write(to: root.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        try script.write(to: root.appendingPathComponent("server.js"), atomically: true, encoding: .utf8)
+        let outside = try RunningCommand(command: "exec npm run dev", directory: root.path,
+            environment: ProcessInfo.processInfo.environment, logURL: root.appendingPathComponent("npm.log"), helperURL: helper)
+        let unit = LaunchUnit(name: "前端", command: "./dev")
+        let project = Project(name: "npm 树", path: root.path, units: [unit])
+        let store = ProjectStore(support: root.appendingPathComponent("support"), helperURL: helper, seed: false, monitor: false)
+        do {
+            try store.update(project)
+            let pidFile = root.appendingPathComponent("listener.pid")
+            let secondFile = root.appendingPathComponent("second.pid")
+            for _ in 0..<120 where !FileManager.default.fileExists(atPath: pidFile.path) || !FileManager.default.fileExists(atPath: secondFile.path) {
+                try await Task.sleep(nanoseconds: 70_000_000)
+            }
+            let child = try unwrap(Int32(try String(contentsOf: pidFile, encoding: .utf8)))
+            await store.refresh()
+            let sibling = try unwrap(Int32(try String(contentsOf: secondFile, encoding: .utf8)))
+            let discovered = store.services(for: unit)
+            try equal(Set(discovered.map(\.id.pid)), [child, sibling])
+            try expect(discovered.allSatisfy { $0.launcher.pid == outside.pid && $0.canStop })
+            var exact = project
+            exact.units[0].command = "npm run dev"
+            let snapshot = try unwrap(await System.processSnapshot())
+            let exactRoots = RuntimeInventory(snapshot, projects: [exact], managed: []).launchers[unit.id]
+            try equal(exactRoots?.map(\.pid), [outside.pid])
+            let padded = ProcessSnapshot(processOutput: "100 1 100 npm run dev   \n", listenerOutput: "")
+            try equal(padded.processes[100]?.command, "npm run dev")
+            store.requestStop(discovered[0])
+            let details = try unwrap(store.confirmation?.details)
+            try expect(details.contains(String(child)) && details.contains(String(sibling)))
+            store.stop(project)
+            try await waitUntilIdle(store, project)
+            try expectNil(store.notices[project.id])
+            try expectNil(ProcessIdentity(child))
+            try expectNil(ProcessIdentity(sibling))
+            try expect(outside.exited)
+            print("PASS npm launcher and Node subprocess cleanup")
+        } catch {
+            await outside.stop()
+            throw error
+        }
     }
 
     func testModernButtonsHaveFinitePressedColors() throws {
@@ -270,7 +553,7 @@ final class DevDockTests {
         await other.stop()
     }
 
-    func testAlternateLaunchersAreObservedWithoutTakingOver() async throws {
+    func testAlternateLaunchersCanStopAfterVerification() async throws {
         let root = try temp()
         let frontend = root.appendingPathComponent("frontend")
         try FileManager.default.createDirectory(at: frontend, withIntermediateDirectories: true)
@@ -302,17 +585,16 @@ final class DevDockTests {
             try equal(store.status(project), "外部监听")
             try equal(store.browserEndpoints(project).map(\.url), ["http://127.0.0.1:" + port])
             try equal(store.displayedServices(unit).first?.pids, [pid])
-            try expectFalse(store.canStop(unit))
-            try expectFalse(store.canRestart(project))
+            try expect(store.canStop(unit))
+            try expect(store.canRestart(project))
             store.launch(project)
             try await waitUntilIdle(store, project)
             try expectNil(store.notices[project.id])
             try expectFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("launched-by-devdock").path))
-            store.stop(project, restart: true)
-            try await waitUntilIdle(store, project)
-            try expectNotNil(store.notices[project.id])
+            store.requestStop(project)
+            try expect(store.confirmation?.details.contains(String(pid)) == true)
+            store.confirmation = nil
             try expectFalse(outside.exited)
-            try expectFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("launched-by-devdock").path))
             await store.shutdown()
             try expectFalse(outside.exited)
 
@@ -333,7 +615,12 @@ final class DevDockTests {
             restored.remove(duplicate)
             await restored.refresh()
             try equal(restored.status(nested), "外部监听")
-            await outside.stop()
+            restored.requestStop(nested)
+            let approved = try unwrap(restored.confirmation)
+            approved.action()
+            try await waitUntilIdle(restored, nested)
+            try expectNil(restored.notices[nested.id])
+            try expect(outside.exited)
             await restored.refresh()
             try expectFalse(restored.isActive(nested))
             try expect(restored.browserEndpoints(nested).isEmpty)
@@ -364,17 +651,17 @@ final class DevDockTests {
             let project = Project(name: "测试项目", path: root.path, units: [LaunchUnit(name: "项目", command: "./dev")])
             let unit = project.units[0]
             var snapshot = try unwrap(await System.processSnapshot())
-            try expect(snapshot.externalListeners(project, unit, projects: [project], excluding: []).isEmpty)
+            try expect(RuntimeInventory(snapshot, projects: [project], managed: []).listeners(for: unit).isEmpty)
             let port = try String(contentsOf: root.appendingPathComponent("port"), encoding: .utf8)
             let pid = try unwrap(snapshot.listeners.first { $0.port == Int(port) }?.pid)
             let row = try unwrap(snapshot.processes[pid])
             snapshot.processes[pid] = .init(parent: row.parent, group: row.group, command: "/usr/bin/python3 serve.py")
-            try equal(snapshot.externalListeners(project, unit, projects: [project], excluding: []).map(\.pid), [pid])
-            try expect(snapshot.externalListeners(project, unit, projects: [project], excluding: [pid]).isEmpty)
+            try equal(RuntimeInventory(snapshot, projects: [project], managed: []).listeners(for: unit).map(\.id.pid), [pid])
+            try expect(RuntimeInventory(snapshot, projects: [project], managed: [pid]).listeners(for: unit).isEmpty)
             let neighbor = Project(name: "其他目录", path: String(root.path.dropLast()), units: [unit])
-            try expect(snapshot.externalListeners(neighbor, unit, projects: [neighbor], excluding: []).isEmpty)
+            try expect(RuntimeInventory(snapshot, projects: [neighbor], managed: []).listeners(for: unit).isEmpty)
             snapshot.processes[pid] = .init(parent: row.parent, group: row.group, command: "/usr/local/go/bin/go test ./server")
-            try expect(snapshot.externalListeners(project, unit, projects: [project], excluding: []).isEmpty)
+            try expect(RuntimeInventory(snapshot, projects: [project], managed: []).listeners(for: unit).isEmpty)
         } catch {
             await outside.stop()
             throw error
@@ -755,6 +1042,11 @@ final class DevDockTests {
         try equal(shared.first?.pids, [101])
     }
 
+    private func tailText(_ url: URL, bytes: UInt64 = AppConfiguration.logTailBytes) -> String {
+        guard let page = LogPage.read(url, limit: bytes) else { return "" }
+        return page.lines.map(\.text).joined(separator: "\n") + (page.endsInNewline ? "\n" : "")
+    }
+
     func testBoundedLogsAndANSIConversion() throws {
         let root = try temp()
         let log = root.appendingPathComponent("out.log")
@@ -806,7 +1098,7 @@ struct Checks {
             print("PASS foreground process-group cleanup and Unicode paths")
             try await checks.testExternalProjectIsNotDuplicatedAndCanRestart()
             print("PASS external project recognition, deduplication and restart")
-            try await checks.testAlternateLaunchersAreObservedWithoutTakingOver()
+            try await checks.testAlternateLaunchersCanStopAfterVerification()
             print("PASS alternate launchers, nested ownership, deduplication, and observation-only shutdown")
             try await checks.testExternalDiscoveryExcludesTestRunnersAndOtherDirectories()
             print("PASS test-runner, managed-listener, and directory-boundary exclusions")
@@ -828,7 +1120,20 @@ struct Checks {
             print("PASS frontend/backend roles, verified listener PIDs, and grouping")
             try checks.testBoundedLogsAndANSIConversion()
             print("PASS log rotation, bounded reading and ANSI conversion")
-            print("All 20 checks passed. No business project was started.")
+            try checks.testAdditionalEntryPoints()
+            print("PASS Rust, Python, Yarn and Bun discovery")
+            try await checks.testUnregisteredServiceAndStaleConfirmation()
+            print("PASS unregistered preview, redirected output, directory override and stale confirmation")
+            try await checks.testTargetedExternalStopAndRestart()
+            print("PASS isolated external service stop, escaped subprocess and configured restart")
+            try checks.testLogLevelsAndRollingTail()
+            print("PASS log levels, byte-offset bookmarks and unchanged reads")
+            try checks.testFlClashBreakpointsAndContrast()
+            print("PASS responsive breakpoints and theme contrast")
+            try await checks.testManagedNewSessionCleanup()
+            print("PASS managed subprocess in another session")
+            try await checks.testNPMProcessTreeIfInstalled()
+            print("All required checks passed. No business project was started.")
         } catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }
 }
