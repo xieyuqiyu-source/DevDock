@@ -1,17 +1,18 @@
 import AppKit
 import SwiftUI
 import Combine
+import Sparkle
 
 @MainActor
 final class WindowSelection: ObservableObject {
     @Published var id: UUID?
     @Published var logProject: UUID?
-    @Published var showUpdates = false
     @Published var page: WorkspacePage = .dashboard
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
+    private var updates: SPUStandardUpdaterController?
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     private var window: NSWindow?
@@ -47,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.statusItem.button?.title = self.store.activeCount > 0 ? " \(self.store.activeCount)" : ""
         }
+        if !smoke, Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+            updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+        }
         installMenu()
         showWindow(nil)
         if smoke {
@@ -73,17 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let appMenu = NSApp.mainMenu!.items[0].submenu!
                 let updateItem = appMenu.indexOfItem(withTarget: self, andAction: #selector(checkForUpdates))
                 precondition(updateItem >= 0)
-                appMenu.performActionForItem(at: updateItem)
-                for _ in 0..<50 where window?.attachedSheet == nil {
-                    try? await Task.sleep(nanoseconds: 100_000_000)
-                }
-                precondition(selection.showUpdates && window?.attachedSheet != nil)
-                selection.showUpdates = false
-                print("PASS check-for-updates menu opens the update sheet")
-                fflush(stdout)
-                for _ in 0..<50 where window?.attachedSheet != nil {
-                    try? await Task.sleep(nanoseconds: 100_000_000)
-                }
+                precondition(updates == nil)
+                print("PASS update menu registered, smoke mode does not check for updates")
                 if let smokeServer, smokeServer.isRunning { smokeServer.terminate() }
                 await store.shutdown()
                 precondition(!store.hasManagedServices)
@@ -107,7 +102,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let created = window == nil
         if created {
-            let root = WindowRoot(store: store, selection: selection)
+            let automatic = updates.map { controller in
+                Binding(get: { controller.updater.automaticallyChecksForUpdates },
+                        set: { controller.updater.automaticallyChecksForUpdates = $0 })
+            }
+            let root = WindowRoot(store: store, selection: selection, automaticChecks: automatic,
+                                  checkUpdates: { [weak self] in self?.checkForUpdates() })
             let controller = NSHostingController(rootView: root)
             let window = NSWindow(contentViewController: controller)
             window.title = "DevDock · 项目与日志"
@@ -157,8 +157,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showMain() { showWindow(nil) }
 
     @objc private func checkForUpdates() {
-        showWindow(nil)
-        selection.showUpdates = true
+        popover.performClose(nil)
+        guard let updates else {
+            showWindow(nil)
+            store.error = "请从打包的 DevDock.app 检查更新。"
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        if updates.updater.canCheckForUpdates { updates.checkForUpdates(nil) }
+    }
+
+    func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
+        guard store.canRestartForUpdate else {
+            showWindow(nil)
+            store.error = "更新已暂停。请先停止托管服务并等待当前操作完成，再检查更新。"
+            return false
+        }
+        return !quitting
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -294,14 +309,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editorHost.contentView = editor
             try? await Task.sleep(nanoseconds: 150_000_000)
             write(editor, dark ? "editor-dark.png" : "editor.png")
-            let updater = NSHostingView(rootView: SoftwareUpdateView().environment(\.colorScheme, dark ? .dark : .light))
-            updater.frame = NSRect(x: 0, y: 0, width: 376, height: 260)
-            let updateHost = NSWindow(contentRect: updater.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            updateHost.appearance = appearance
-            updateHost.contentView = updater
-            updater.setFrameSize(updater.fittingSize)
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            write(updater, dark ? "update-dark.png" : "update.png")
         }
         window?.appearance = NSAppearance(named: .aqua)
         window?.setContentSize(NSSize(width: 810, height: 700))
@@ -343,13 +350,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct WindowRoot: View {
     @ObservedObject var store: ProjectStore
     @ObservedObject var selection: WindowSelection
+    let automaticChecks: Binding<Bool>?
+    let checkUpdates: () -> Void
     @AppStorage("theme") private var theme: ThemeMode = .system
     var body: some View {
         ModernMainView(store: store, selected: $selection.id, logProject: $selection.logProject,
-                       page: $selection.page, showUpdates: $selection.showUpdates)
+                       page: $selection.page, automaticChecks: automaticChecks, checkUpdates: checkUpdates)
             .onAppear { NSApp.appearance = theme.appearance }
             .onChange(of: theme) { NSApp.appearance = $0.appearance }
-            .sheet(isPresented: $selection.showUpdates) { SoftwareUpdateView() }
     }
 }
 

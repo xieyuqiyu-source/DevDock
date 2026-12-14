@@ -223,6 +223,11 @@ final class ProjectStore: ObservableObject {
     }
 
     var activeCount: Int { projects.filter { isActive($0) }.count }
+    // 外部监听不归 DevDock 托管，更新不会停止它们。
+    var canRestartForUpdate: Bool {
+        !shuttingDown && !hasManagedServices && busy.isEmpty && stoppingServices.isEmpty
+    }
+
     var hasManagedServices: Bool { projects.contains { $0.units.contains(where: isManaged) } }
     private var managedRoots: Set<Int32> {
         Set(commands.values.filter { !$0.exited || $0.groupAlive }.map(\.pid)).union(ownedDetached.values)

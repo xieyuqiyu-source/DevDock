@@ -16,42 +16,13 @@ final class DevDockTests {
         URL(fileURLWithPath: ProcessInfo.processInfo.environment["DEVDOCK_TEST_HELPER"]!)
     }
 
-    func testSoftwareUpdate() throws {
-        let digest = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        func release(_ tag: String, asset: String = SoftwareUpdate.archiveName, hash: String = digest) throws -> Data {
-            try JSONSerialization.data(withJSONObject: ["tag_name": tag, "assets": [["name": asset, "digest": hash]]])
-        }
-        let metadata = try release("v0.10.0")
-        let update = try unwrap(SoftwareUpdate.available(in: metadata, current: "0.2.9"))
-        try equal(update.downloadURL.absoluteString, "https://github.com/xieyuqiyu-source/DevDock/releases/download/v0.10.0/DevDock-macOS-universal.zip")
-        try expectNil(try SoftwareUpdate.available(in: metadata, current: "0.10.0"))
-        try expectNil(try SoftwareUpdate.available(in: metadata, current: "1.0.0"))
-        for invalid in [try release("v0.3.0-beta"), try release("../latest"), try release("v0.3.0", asset: "source.zip"), try release("v0.3.0", hash: "")] {
-            do {
-                _ = try SoftwareUpdate.available(in: invalid, current: "0.2.0")
-            } catch { continue }
-            throw AppError.message("Invalid release accepted")
-        }
-        let root = try temp()
-        let source = root.appendingPathComponent("temporary")
-        let target = try update.cachedArchive(in: root)
-        try equal(target.lastPathComponent, "DevDock-v0.10.0-macOS.zip")
-        try expect(FileManager.default.fileExists(atPath: target.deletingLastPathComponent().path))
-        try Data("abc".utf8).write(to: source)
-        try update.saveVerified(source, to: target)
-        try equal(try Data(contentsOf: target), Data("abc".utf8))
-        try expectNotNil(try target.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
-        let previous = Data("previous download".utf8)
-        try previous.write(to: target)
-        try Data("incomplete".utf8).write(to: source)
-        do {
-            try update.saveVerified(source, to: target)
-            try expect(false, "Corrupt download accepted")
-        } catch AppError.message(let message) where message.contains("校验失败") {}
-        try equal(try Data(contentsOf: target), previous)
-        try Data("abc".utf8).write(to: source)
-        try update.saveVerified(source, to: target)
-        try equal(try Data(contentsOf: target), Data("abc".utf8))
+    func testUpdateRestart() throws {
+        let store = ProjectStore(support: try temp(), seed: false, monitor: false)
+        try expect(store.canRestartForUpdate)
+        store.busy.insert(UUID())
+        try expect(!store.canRestartForUpdate)
+        store.busy.removeAll()
+        try expect(store.canRestartForUpdate)
     }
 
     func testOrderingAndBrowserEndpoints() throws {
@@ -276,6 +247,7 @@ final class DevDockTests {
             try expectNil(store.notices[project.id])
             try expectFalse(childB.isAlive)
             try expect(second.exited && store.hasManagedServices)
+            try expect(!store.canRestartForUpdate)
             try expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("restarted").path))
             try expect(store.events[project.id]?.contains { $0.message.contains("请求重启") } == true)
             await store.shutdown()
@@ -1080,8 +1052,8 @@ struct Checks {
         let checks = DevDockTests()
         defer { for url in checks.temporary { try? FileManager.default.removeItem(at: url) } }
         do {
-            try checks.testSoftwareUpdate()
-            print("PASS release selection, verified download, quarantine and safe replacement")
+            try checks.testUpdateRestart()
+            print("PASS busy project prevents update restart")
             try checks.testOrderingAndBrowserEndpoints()
             print("PASS project ordering, persistence rollback and browser endpoint filtering")
             try checks.testDiscoveryDoesNotExecuteAndSkipsDependencies()

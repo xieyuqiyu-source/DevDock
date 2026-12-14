@@ -2,7 +2,7 @@
 
 <img src="assets/AppIcon.png" alt="DevDock 应用图标" width="128">
 
-DevDock 是一个原生 macOS 菜单栏应用：把多个项目放进顶部菜单，点击即可后台启动，在一个窗口里查看服务状态与日志。使用 Swift、SwiftUI、AppKit 和系统进程 API，无第三方运行依赖。
+DevDock 是一个原生 macOS 菜单栏应用：把多个项目放进顶部菜单，点击即可后台启动，在一个窗口里查看服务状态与日志。使用 Swift、SwiftUI、AppKit 和系统进程 API，更新功能使用随应用打包的 Sparkle。
 
 本项目采用 [MIT 开源许可证](LICENSE)。
 
@@ -22,7 +22,19 @@ DevDock 是一个原生 macOS 菜单栏应用：把多个项目放进顶部菜�
 
 从 [GitHub Releases 下载 macOS 通用版](https://github.com/xieyuqiyu-source/DevDock/releases/latest/download/DevDock-macOS-universal.zip)，解压后将 `DevDock.app` 拖入“应用程序”。发布包采用本地签名，未经 Apple 公证。
 
-在 **DevDock → 检查更新…** 或菜单栏面板底部点 **检查更新…**。发现新版后，点“下载新版”直接保存到应用缓存，或点“另存为…”自选位置。DevDock 会校验 SHA-256，完成后可在访达中定位安装包。等托管服务可以停止时，退出 DevDock，解压并替换旧版应用。
+从 0.3.2 起，应用菜单、菜单栏面板和设置中的“检查更新”都打开 Sparkle。默认每天自动检查一次，可在设置关闭。发现更新时由你选择是否安装。确认后 Sparkle 下载、验证、替换应用并重启。托管服务运行或项目操作未完成时会暂停安装，停止托管服务后再点检查更新。仅外部监听的服务不会阻止更新。
+
+0.3.1 和更早版本使用旧下载器，首次迁移需要手动替换一次。此后可以在应用内安装带有签名清单的新版。安装时保留应用程序目录下的 DevDock.app 名称。项目配置仍使用原来的 Application Support 目录。
+
+应用使用本机临时签名，Sparkle 验证更新清单和 ZIP 的 Ed25519 签名。首次安装、系统隐私权限和某些系统策略仍可能要求确认。参见 [Sparkle 签名说明](https://sparkle-project.org/documentation/#signing-feeds)和 [Apple 门禁说明](https://support.apple.com/zh-cn/102445)。
+
+### 制作带签名的更新
+
+1. 在 `scripts/build-app.sh` 同时递增展示版本与整数构建号。Sparkle 根据构建号判断更新。
+2. 执行 `./scripts/build-app.sh --universal`，再执行 `python3 scripts/test-update.py`。SwiftPM 首次构建下载锁定的 Sparkle 2.11.0 二进制制品。集成检查在本机回环地址提供临时签名清单，用独立应用 ID 测试篡改拒绝、安装和同版本判定，不访问正式更新源。
+3. 执行 `./scripts/sign-release.sh`。它从登录钥匙串账户 `cn.xieyuqiyu.devdock` 读取发布身份并核对公钥，调用 Sparkle 的 generate_appcast 生成清单，再分别验证清单和 ZIP。私钥仅由发布者保管，须单独加密备份，不能放入仓库或构建产物。丢失后使用现有公钥的客户端需要手动迁移。
+4. 发布到 GitHub 的 `xieyuqiyu-source/DevDock` 时，先在同一草稿 release 中上传 `dist/universal/DevDock-macOS-universal.zip` 和 `dist/universal/appcast.xml`，标签为 v 加展示版本。确认两者齐全后再将该版设为 Latest。清单使用固定版本下载地址，客户端使用 [Latest 清单](https://github.com/xieyuqiyu-source/DevDock/releases/latest/download/appcast.xml)。每次重新打包都要重新签发。
+5. 用上一版支持 Sparkle 的客户端检查并安装。检查项目配置、启动版本和签名。若需回退，使用修复代码发布更高构建号。
 
 ## 环境要求
 
@@ -65,6 +77,12 @@ Auto Game 的 `./dev` 会切换到 Python 入口。DevDock 会核对入口和工
 这是供本机使用的 ad-hoc 签名构建，没有 Developer ID 签名或 Apple 公证。跨设备分发需要另外签名、公证及按目标架构构建。
 
 ## 版本记录
+
+### 0.3.2
+
+- 接入 Sparkle，统一三个检查更新入口，支持关闭自动检查。
+- 强制校验签名清单、应用标识和压缩包签名，通过后才解压。限制更新为应用包。
+- 安装前核对托管服务和进行中的操作，新增本地更新集成测试与发布签名脚本。
 
 ### 0.3.1
 
@@ -231,7 +249,7 @@ swift build
 "$(swift build --show-bin-path)/DevDock" --inspect /绝对项目目录
 ```
 
-检查程序可在只安装 Command Line Tools 的 Mac 上运行。临时服务使用系统 Python 标准库，有 npm 和 Node.js 时也会验证实际的 npm 启动器。检查包括更新包校验、配置与排序、目录发现、进程归属、同目录多服务、端口复用、外部重启、托管进程清理、日志轮转与过滤、布局断点和主题对比度。测试仅启动隔离样例。
+检查程序可在只安装 Command Line Tools 的 Mac 上运行。临时服务使用系统 Python 标准库，有 npm 和 Node.js 时也会验证实际的 npm 启动器。常规检查包括更新重启条件、配置与排序、目录发现、进程归属、同目录多服务、端口复用、外部重启、托管进程清理、日志轮转与过滤、布局断点和主题对比度。测试仅启动隔离样例。
 
 用于界面检查的隔离入口：
 

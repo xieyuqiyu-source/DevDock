@@ -19,7 +19,8 @@ struct ModernMainView: View {
     @Binding var selected: UUID?
     @Binding var logProject: UUID?
     @Binding var page: WorkspacePage
-    @Binding var showUpdates: Bool
+    let automaticChecks: Binding<Bool>?
+    let checkUpdates: () -> Void
     @ViewState private var editing: Project?
     @ViewState private var searchText = ""
     @ViewState private var searchFocused = false
@@ -82,7 +83,6 @@ struct ModernMainView: View {
         } message: { Text(store.error ?? "") }
         .onChange(of: selected) { id in if id != logProject { logProject = nil } }
         .onChange(of: logProject) { id in if id == nil && selected != nil { focus = .logs } }
-        .onChange(of: showUpdates) { active in if !active { focus = .update } }
         .onChange(of: store.projects.map(\.id)) { ids in
             if let selected, !ids.contains(selected) { navigate(.dashboard) }
         }
@@ -127,7 +127,7 @@ struct ModernMainView: View {
                             prepareEditor(URL(fileURLWithPath: service.directory), suggestion: service.suggestedCommand)
                         }
                     case .settings:
-                        SettingsView(theme: $theme, seed: $seed, showUpdates: $showUpdates)
+                        SettingsView(theme: $theme, seed: $seed, automaticChecks: automaticChecks, checkUpdates: checkUpdates)
                             .toggleStyle(DockSwitch()).font(.system(size: 16))
                             .focused($focus, equals: .update)
                     }
@@ -385,7 +385,8 @@ private struct NavigationBackground: ViewModifier {
 struct SettingsView: View {
     @Binding var theme: ThemeMode
     @Binding var seed: Seed
-    @Binding var showUpdates: Bool
+    let automaticChecks: Binding<Bool>?
+    let checkUpdates: () -> Void
     @AppStorage("showTrends") private var showTrends = true
     @AppStorage("followLogs") private var follow = true
     @ViewState private var hoverUpdates = false
@@ -414,7 +415,10 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: $follow) { rowLabel("日志自动跟随", icon: "arrow.down.to.line") }
                 Rectangle().fill(ModernTheme.border.opacity(0.35)).frame(height: 0.5).padding(.vertical, 2)
-                Button { showUpdates = true } label: {
+                if let automaticChecks {
+                    Toggle(isOn: automaticChecks) { rowLabel("自动检查更新", icon: "arrow.clockwise") }
+                }
+                Button(action: checkUpdates) {
                     HStack {
                         rowLabel("检查更新", icon: "arrow.down.circle")
                         Spacer()
