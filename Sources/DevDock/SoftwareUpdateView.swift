@@ -10,41 +10,98 @@ struct SoftwareUpdateView: View {
     @ViewState private var phase: Phase = .checking
     @Environment(\.dismiss) private var dismiss
     private let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    private var isFailed: Bool { if case .failed = phase { return true }; return false }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("DevDock 软件更新").font(.system(size: 19, weight: .semibold))
-            if let currentVersion { Text("当前版本 \(currentVersion)").foregroundStyle(.secondary) }
-            switch phase {
-            case .checking:
-                ProgressView("正在检查更新…")
-            case .current:
-                Text("你使用的已是最新版本。")
-            case .available(let update):
-                Text("发现新版本 \(update.tag)")
-                HStack {
-                    Button("下载新版") { phase = .downloading(update, nil) }.keyboardShortcut(.defaultAction)
-                    Button("另存为…") { chooseDestination(for: update) }
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(ModernTheme.primary)
+                    .frame(width: 40, height: 40)
+                    .background(ModernTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("DevDock 软件更新").font(.system(size: 17, weight: .semibold))
+                    if let currentVersion {
+                        Text("当前版本 v\(currentVersion)")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(ModernTheme.textSecondary)
+                    }
                 }
-            case .downloading(let update, _):
-                ProgressView("正在下载并校验 \(update.tag)…")
-            case .saved(let url):
-                Text("下载完成。准备好停止托管服务时，退出 DevDock，解压并替换旧版应用。")
-                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            case .failed(let message):
-                Text(message).textSelection(.enabled)
-                Button("重试") { phase = .checking }
+                Spacer(minLength: 0)
             }
-            HStack {
-                Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            Group {
+                switch phase {
+                case .checking:
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("正在检查更新…").font(.system(size: 13.5)).foregroundStyle(ModernTheme.textSecondary)
+                    }
+                case .current:
+                    Label("你使用的已是最新版本。", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(ModernTheme.success)
+                case .available(let update):
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("发现新版本 \(update.tag)").font(.system(size: 14, weight: .semibold))
+                        Text("下载完成后，退出应用并替换旧版即可完成升级。")
+                            .font(.system(size: 12.5)).foregroundStyle(ModernTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                case .downloading(let update, _):
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("正在下载并校验 \(update.tag)…").font(.system(size: 13.5)).foregroundStyle(ModernTheme.textSecondary)
+                    }
+                case .saved:
+                    Text("下载完成。准备好停止托管服务时，退出 DevDock，解压并替换旧版应用。")
+                        .font(.system(size: 13)).foregroundStyle(ModernTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .failed(let message):
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13)).foregroundStyle(ModernTheme.danger)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isFailed ? ModernTheme.dangerBg : ModernTheme.surfaceSubtle,
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            HStack(spacing: 8) {
+                switch phase {
+                case .available(let update):
+                    Button("另存为…") { chooseDestination(for: update) }
+                        .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
+                    Spacer()
+                    Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                        .buttonStyle(ModernButtonStyle(variant: .ghost, size: .small))
+                    Button("下载新版") { phase = .downloading(update, nil) }.keyboardShortcut(.defaultAction)
+                        .buttonStyle(ModernButtonStyle(variant: .primary, size: .small))
+                case .saved(let url):
+                    Spacer()
+                    Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                        .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
+                    Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        .buttonStyle(ModernButtonStyle(variant: .primary, size: .small))
+                case .failed:
+                    Spacer()
+                    Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                        .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
+                    Button("重试") { phase = .checking }
+                        .buttonStyle(ModernButtonStyle(variant: .primary, size: .small))
+                default:
+                    Spacer()
+                    Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                        .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
+                }
             }
         }
-        .padding(24)
-        .frame(width: 332)
+        .padding(22)
+        .frame(width: 376)
         .foregroundStyle(ModernTheme.textPrimary)
         .background(ModernTheme.surface)
-        .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
+        .tint(ModernTheme.primary)
         .task(id: phase) {
             do {
                 switch phase {

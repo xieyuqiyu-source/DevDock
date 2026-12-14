@@ -95,11 +95,20 @@ struct OverviewStrip: View {
         let stack: AnyLayout = layout.columns == 4 ? AnyLayout(HStackLayout(spacing: layout.gap)) : AnyLayout(VStackLayout(spacing: layout.gap))
         let height: CGFloat = layout.compact || layout.columns < 4 ? 164 : 190
         stack {
-            StatusCard(store: store, project: project, add: add, open: open).frame(height: height)
+            StatusCard(store: store, project: project, detail: detail, add: add, open: open).frame(height: height)
             if layout.columns == 1 {
-                DockCard(padded: false) {
-                    HStack(spacing: 0) { metric(ports: false); metric(ports: true) }
-                }.frame(height: 124)
+                MergedMetricCard(
+                    leftTitle: detail ? "运行项" : "运行项目",
+                    leftIcon: "square.stack.3d.up",
+                    leftValue: count(ports: false),
+                    leftTotal: detail ? project?.enabledUnits.count : store.projects.count,
+                    leftHistory: history(ports: false),
+                    rightTitle: "监听端口",
+                    rightIcon: "network",
+                    rightValue: count(ports: true),
+                    rightHistory: history(ports: true)
+                )
+                .frame(height: 132)
             } else {
                 HStack(spacing: layout.gap) { metric(ports: false); metric(ports: true) }
                     .frame(height: layout.columns == 4 ? height : 142)
@@ -107,21 +116,27 @@ struct OverviewStrip: View {
         }
     }
 
-    @ViewBuilder private func metric(ports: Bool) -> some View {
-        let value = count(ports: ports)
-        let title = ports ? "监听端口" : detail ? "运行项" : "运行项目"
-        let icon = ports ? "network" : "square.stack.3d.up"
-        let history = store.samples.compactMap { sample in
+    private func history(ports: Bool) -> [Int] {
+        store.samples.compactMap { sample in
             if detail, let project, let counts = sample.byProject[project.id] {
                 return ports ? counts.ports : counts.units
             }
             return detail ? nil : (ports ? sample.ports : sample.projects)
         }
+    }
+
+    @ViewBuilder private func metric(ports: Bool) -> some View {
+        let value = count(ports: ports)
+        let title = ports ? "监听端口" : detail ? "运行项" : "运行项目"
+        let icon = ports ? "network" : "square.stack.3d.up"
+        let series = history(ports: ports)
+        let fallback: String? = detail ? (ports
+            ? (value == 0 ? "暂无监听端口" : "当前活跃端口")
+            : "已启用 \(project?.enabledUnits.count ?? 0) 个单元") : nil
         let metric = MetricView(title: title, icon: icon, value: value,
                                 total: ports ? nil : (detail ? project?.enabledUnits.count : store.projects.count),
-                                values: history, secondary: ports)
-        if layout.columns == 1 { metric }
-        else { DockCard(padded: false) { metric } }
+                                values: series, secondary: ports, footnote: fallback)
+        DockCard(padded: false) { metric }
     }
 
     private func count(ports: Bool) -> Int {
@@ -136,6 +151,7 @@ struct OverviewStrip: View {
 private struct StatusCard: View {
     @ObservedObject var store: ProjectStore
     let project: Project?
+    var detail = false
     let add: () -> Void
     let open: () -> Void
     @Environment(\.dockLayout) private var layout
@@ -165,14 +181,21 @@ private struct StatusCard: View {
                         }
                         Spacer(minLength: 0)
                         StatusBadge(visual: .forProject(status))
-                        Button(action: open) {
-                            HStack(spacing: 5) {
-                                Text(project?.name ?? "开始使用").font(.system(size: layout.phone ? 21 : 24, weight: .bold))
-                                    .lineLimit(1).truncationMode(.middle)
-                                if project != nil { Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)) }
-                            }
-                            .contentShape(Rectangle())
-                        }.buttonStyle(PressStyle()).help(project?.name ?? "扫描项目目录")
+                        if detail {
+                            Text(project?.name ?? "开始使用")
+                                .font(.system(size: layout.phone ? 21 : 24, weight: .bold))
+                                .lineLimit(1).truncationMode(.middle)
+                                .help(project?.name ?? "")
+                        } else {
+                            Button(action: open) {
+                                HStack(spacing: 5) {
+                                    Text(project?.name ?? "开始使用").font(.system(size: layout.phone ? 21 : 24, weight: .bold))
+                                        .lineLimit(1).truncationMode(.middle)
+                                    if project != nil { Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)) }
+                                }
+                                .contentShape(Rectangle())
+                            }.buttonStyle(PressStyle(cornerRadius: 8)).help(project?.name ?? "扫描项目目录")
+                        }
                         Text(subtitle).font(.system(size: 12)).monospacedDigit()
                             .foregroundStyle(ModernTheme.textSecondary).lineLimit(1).truncationMode(.middle).help(subtitle)
                     }
@@ -190,7 +213,7 @@ private struct StatusCard: View {
                         .frame(width: diameter, height: diameter)
                         .contentShape(Circle())
                     }
-                    .buttonStyle(PressStyle())
+                    .buttonStyle(PressStyle(isCircle: true))
                     .accessibilityLabel(action + " " + (project?.name ?? ""))
                     .help(action + " " + (project?.name ?? ""))
                     .disabled(project.map { store.phases[$0.id] == "正在停止" || (!busy && active && !store.canStop($0)) } ?? store.scanning)
@@ -240,6 +263,61 @@ private struct StatusWave: Shape {
     }
 }
 
+private struct MergedMetricCard: View {
+    let leftTitle: String
+    let leftIcon: String
+    let leftValue: Int
+    let leftTotal: Int?
+    let leftHistory: [Int]
+    let rightTitle: String
+    let rightIcon: String
+    let rightValue: Int
+    let rightHistory: [Int]
+    @AppStorage("showTrends") private var showTrends = true
+    @Environment(\.dockLayout) private var layout
+
+    var body: some View {
+        DockCard(padded: false) {
+            ZStack(alignment: .bottom) {
+                HStack(alignment: .top, spacing: 12) {
+                    header(title: leftTitle, icon: leftIcon, value: leftValue, total: leftTotal)
+                    header(title: rightTitle, icon: rightIcon, value: rightValue, total: nil)
+                }
+                .padding(.horizontal, layout.h).padding(.top, layout.v)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if showTrends && (!leftHistory.isEmpty || !rightHistory.isEmpty) {
+                    ZStack {
+                        if !rightHistory.isEmpty {
+                            HistoryChart(values: rightHistory, secondary: true)
+                        }
+                        if !leftHistory.isEmpty {
+                            HistoryChart(values: leftHistory, secondary: false)
+                        }
+                    }
+                    .frame(height: 44)
+                    .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    private func header(title: String, icon: String, value: Int, total: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 15, weight: .medium)).foregroundStyle(ModernTheme.primary)
+                Text(title).font(layout.heading).foregroundStyle(ModernTheme.textSecondary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("\(value)").font(.system(size: layout.numberSize, weight: .bold)).tracking(-0.02 * layout.numberSize)
+                Text(total.map { "/ \($0)" } ?? "个").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ModernTheme.textSecondary)
+            }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct MetricView: View {
     let title: String
     let icon: String
@@ -247,6 +325,7 @@ private struct MetricView: View {
     let total: Int?
     let values: [Int]
     let secondary: Bool
+    var footnote: String? = nil
     @AppStorage("showTrends") private var showTrends = true
     @Environment(\.dockLayout) private var layout
     var body: some View {
@@ -262,12 +341,15 @@ private struct MetricView: View {
                         .foregroundStyle(ModernTheme.textSecondary)
                 }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
                 Spacer(minLength: 0)
+                if (!showTrends || values.isEmpty), let footnote {
+                    Text(footnote).font(.system(size: 12)).foregroundStyle(ModernTheme.textTertiary).lineLimit(1)
+                }
             }
             .padding(.horizontal, layout.h).padding(.vertical, layout.v)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if showTrends && !values.isEmpty {
                 HistoryChart(values: values, secondary: secondary)
-                    .frame(height: layout.columns == 4 ? 58 : 32).accessibilityHidden(true)
+                    .frame(height: layout.columns == 4 ? 62 : 40).accessibilityHidden(true)
             }
         }
         .accessibilityElement(children: .combine)
@@ -281,9 +363,12 @@ private struct HistoryChart: View {
         Canvas { context, size in
             let series = values.count == 1 ? values + values : values
             let peak = CGFloat(max(series.max() ?? 1, 1))
+            let topPad: CGFloat = 4
+            let bottomPad: CGFloat = 12
+            let span = max(4, size.height - topPad - bottomPad)
             let points = series.enumerated().map { index, value in
                 CGPoint(x: size.width * CGFloat(index) / CGFloat(max(1, series.count - 1)),
-                        y: (size.height - 6) * (1 - 0.86 * CGFloat(value) / peak))
+                        y: topPad + span * (1 - CGFloat(value) / peak))
             }
             guard var last = points.first else { return }
             var path = Path()
@@ -294,11 +379,11 @@ private struct HistoryChart: View {
                 last = point
             }
             let color = ModernTheme.accent.opacity(secondary ? 0.45 : 1)
-            context.stroke(path, with: .color(color), lineWidth: 2.4)
+            context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
             path.addLine(to: CGPoint(x: size.width, y: size.height))
             path.addLine(to: CGPoint(x: 0, y: size.height))
             path.closeSubpath()
-            context.fill(path, with: .linearGradient(Gradient(colors: [color.opacity(0.23), color.opacity(0.035)]),
+            context.fill(path, with: .linearGradient(Gradient(colors: [color.opacity(0.22), color.opacity(0.02)]),
                                                       startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
         }
     }
@@ -337,7 +422,7 @@ struct ProjectRow: View {
             .buttonStyle(PressStyle()).help("\(project.name)\n\(project.path)")
             if !compact {
                 if layout.available >= 800 { ServiceLinks(endpoints: store.browserEndpoints(project)) }
-                StatusBadge(visual: .forProject(status)).frame(width: 126, alignment: .leading)
+                StatusBadge(visual: .forProject(status)).fixedSize()
             }
             if !compact || layout.available > 385 {
                 IconActionButton(icon: "terminal", size: 36, helpText: "查看 \(project.name) 的日志", action: logs)
@@ -349,7 +434,7 @@ struct ProjectRow: View {
                     .font(.system(size: 14, weight: .bold))
                     .frame(width: 36, height: 36).foregroundStyle(ModernTheme.primary)
                     .background(ModernTheme.primarySoft, in: Circle())
-            }.buttonStyle(PressStyle())
+            }.buttonStyle(PressStyle(isCircle: true))
                 .accessibilityLabel("\(busy || active ? "停止" : "启动") \(project.name)")
                 .help(busy || active ? "停止项目" : "启动项目")
                 .disabled(store.phases[project.id] == "正在停止" || (!busy && active && !store.canStop(project)))
@@ -364,21 +449,31 @@ struct ProjectRow: View {
 
 struct ServiceLinks: View {
     let endpoints: [Endpoint]
+    @ViewState private var hovered = false
     var body: some View {
         let items = endpoints.compactMap { endpoint -> MenuAction? in
             guard let url = URL(string: endpoint.url) else { return nil }
-            return MenuAction(title: "\(endpoint.name) · \(endpoint.url)") { NSWorkspace.shared.open(url) }
+            return MenuAction(title: "\(endpoint.name) · \(endpoint.url)", icon: "arrow.up.right.square") { NSWorkspace.shared.open(url) }
         }
         if let first = endpoints.first, let url = URL(string: first.url) {
             if endpoints.count == 1 {
                 Link(destination: url) {
                     Label(":\(String(url.port ?? (url.scheme == "https" ? 443 : 80)))", systemImage: "arrow.up.right")
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(ModernTheme.primary).frame(height: 36)
-                }.help(first.url)
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(ModernTheme.primary)
+                        .padding(.horizontal, 10).frame(height: 32)
+                        .background(hovered ? ModernTheme.primarySoft : .clear, in: Capsule())
+                }
+                .onHover { hovered = $0 }
+                .help(first.url)
             } else {
-                NativeMenuButton(items: items, accessibilityTitle: "打开本地服务") {
-                    Label("\(endpoints.count) 个地址", systemImage: "arrow.up.right").font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ModernTheme.primary).frame(height: 36)
+                NativeMenuButton(items: items, alignment: .trailing, hoverShape: .capsule, accessibilityTitle: "打开本地服务") {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .semibold))
+                        Text("\(endpoints.count) 个地址").font(.system(size: 13, weight: .semibold))
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).opacity(0.75)
+                    }
+                    .foregroundStyle(ModernTheme.primary)
+                    .padding(.horizontal, 10).frame(height: 32)
                 }
             }
         }
@@ -393,27 +488,27 @@ struct ProjectMenu: View {
     private var items: [MenuAction] {
         let editable = !store.isActive(project) && !store.busy.contains(project.id)
         return [
-            MenuAction(title: "查看日志", action: logs),
-            MenuAction(title: "重启项目", isEnabled: store.canRestart(project) && !store.busy.contains(project.id)) {
+            MenuAction(title: "查看日志", icon: "terminal", action: logs),
+            MenuAction(title: "重启项目", isEnabled: store.canRestart(project) && !store.busy.contains(project.id), icon: "arrow.clockwise") {
                 store.requestStop(project, restart: true)
             },
-            MenuAction(title: "编辑启动配置…", isEnabled: editable, action: edit),
+            MenuAction(title: "编辑启动配置…", isEnabled: editable, icon: "pencil", action: edit),
             .separator,
-            MenuAction(title: "在访达中显示") { NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) },
-            MenuAction(title: "在终端中打开目录") {
+            MenuAction(title: "在访达中显示", icon: "folder") { NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) },
+            MenuAction(title: "在终端中打开目录", icon: "apple.terminal") {
                 if let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
                     NSWorkspace.shared.open([URL(fileURLWithPath: project.path)], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
                 }
             },
-            MenuAction(title: "打开日志归档目录") { NSWorkspace.shared.open(store.logsURL) },
+            MenuAction(title: "打开日志归档目录", icon: "doc.text") { NSWorkspace.shared.open(store.logsURL) },
             .separator,
-            MenuAction(title: "移除项目", role: .destructive, isEnabled: editable) { store.remove(project) }
+            MenuAction(title: "移除项目", role: .destructive, isEnabled: editable, icon: "trash") { store.remove(project) }
         ]
     }
     var body: some View {
-        NativeMenuButton(items: items, accessibilityTitle: "\(project.name) 的更多操作") {
-            Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold))
-                .frame(width: 36, height: 36).contentShape(Rectangle()).foregroundStyle(ModernTheme.textSecondary)
+        NativeMenuButton(items: items, alignment: .trailing, hoverShape: .circle, accessibilityTitle: "\(project.name) 的更多操作") {
+            Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold))
+                .frame(width: 36, height: 36).contentShape(Circle()).foregroundStyle(ModernTheme.textSecondary)
         }.help("更多操作")
     }
 }
@@ -436,6 +531,7 @@ struct EmptyStateView: View {
 struct ExternalList: View {
     @ObservedObject var store: ProjectStore
     let open: (Project, Bool) -> Void
+    let edit: (Project) -> Void
     let add: (ExternalService) -> Void
     @Environment(\.dockLayout) private var layout
 
@@ -452,26 +548,38 @@ struct ExternalList: View {
             ForEach(store.unregistered) { service in
                 DockCard {
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            ProjectIconView(name: service.name, size: 38)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(service.name).font(.system(size: 17, weight: .semibold)).lineLimit(1).help(service.name)
-                                Text(service.source ?? "外部启动").font(.system(size: 12)).foregroundStyle(ModernTheme.textSecondary)
+                        let narrow = layout.available < 420
+                        let headerLayout: AnyLayout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                        headerLayout {
+                            HStack(spacing: 10) {
+                                ProjectIconView(name: service.name, size: 38)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(service.name).font(.system(size: 16, weight: .semibold)).lineLimit(narrow ? 2 : 1).help(service.name)
+                                    Text(service.source ?? "外部启动").font(.system(size: 12)).foregroundStyle(ModernTheme.textSecondary)
+                                }
+                                Spacer(minLength: 0)
                             }
-                            Spacer(minLength: 0)
-                            Button("导入") { add(service) }
-                                .buttonStyle(ModernButtonStyle(variant: .secondary, size: .xs))
-                            Button("停止") { store.requestStop(service) }
-                                .buttonStyle(ModernButtonStyle(variant: .danger, size: .xs))
-                                .disabled(!service.canStop || store.stoppingServices.contains(service.launcher))
+                            HStack(spacing: 8) {
+                                Button("导入") { add(service) }
+                                    .buttonStyle(ModernButtonStyle(variant: .secondary, size: .xs))
+                                Button("停止") { store.requestStop(service) }
+                                    .buttonStyle(ModernButtonStyle(variant: .danger, size: .xs))
+                                    .disabled(!service.canStop || store.stoppingServices.contains(service.launcher))
+                            }
                         }
-                        Text(ModernTheme.abbreviatedPath(service.directory)).font(.system(size: 13))
-                            .foregroundStyle(ModernTheme.textSecondary).textSelection(.enabled)
-                        Text(service.summary).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(ModernTheme.abbreviatedPath(service.directory)).font(.system(size: 12.5))
+                                .foregroundStyle(ModernTheme.textSecondary).textSelection(.enabled)
+                            Text(service.summary).font(.system(size: 12.5, design: .monospaced))
+                                .foregroundStyle(ModernTheme.textPrimary).textSelection(.enabled)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         ForEach(service.listeners, id: \.self) { socket in
                             if let address = socket.localURL, let url = URL(string: address) {
                                 Link(destination: url) { Label(address, systemImage: "arrow.up.right.square") }
-                                    .foregroundStyle(ModernTheme.primary).font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(ModernTheme.primary).font(.system(size: 13.5, weight: .semibold))
                             }
                         }
                         if !service.canStop {
@@ -493,7 +601,7 @@ struct ExternalList: View {
                     Text("已关联项目 · \(known.count)").font(layout.heading).padding(.bottom, 6)
                     ForEach(known) { item in
                         ProjectRow(store: store, project: item, open: { open(item, false) },
-                                   logs: { open(item, true) }, edit: {})
+                                   logs: { open(item, true) }, edit: { edit(item) })
                     }
                 }
             }

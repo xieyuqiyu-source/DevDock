@@ -285,6 +285,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.setFrameSize(panel.fittingSize)
             try? await Task.sleep(nanoseconds: 150_000_000)
             write(panel, dark ? "menu-dark.png" : "menu.png")
+            var sampleProject = store.projects[0]
+            sampleProject.units[0].endpoints = links
+            let editor = NSHostingView(rootView: ModernProjectEditor(project: sampleProject, size: CGSize(width: 900, height: 740)) { _ in }.environment(\.colorScheme, dark ? .dark : .light))
+            editor.frame = NSRect(x: 0, y: 0, width: 720, height: 670)
+            let editorHost = NSWindow(contentRect: editor.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            editorHost.appearance = appearance
+            editorHost.contentView = editor
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            write(editor, dark ? "editor-dark.png" : "editor.png")
+            let updater = NSHostingView(rootView: SoftwareUpdateView().environment(\.colorScheme, dark ? .dark : .light))
+            updater.frame = NSRect(x: 0, y: 0, width: 376, height: 260)
+            let updateHost = NSWindow(contentRect: updater.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            updateHost.appearance = appearance
+            updateHost.contentView = updater
+            updater.setFrameSize(updater.fittingSize)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            write(updater, dark ? "update-dark.png" : "update.png")
         }
         window?.appearance = NSAppearance(named: .aqua)
         window?.setContentSize(NSSize(width: 810, height: 700))

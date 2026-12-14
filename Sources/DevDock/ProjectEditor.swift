@@ -23,12 +23,9 @@ struct ModernProjectEditor: View {
             HStack(spacing: 12) {
                 if size.width > 560 { ProjectIconView(name: editedProject.name.isEmpty ? "DevDock" : editedProject.name, size: 34) }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(size.width < 500 ? "启动配置" : "编辑项目启动配置")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(ModernTheme.textPrimary)
-
-                }
+                Text(size.width < 500 ? "启动配置" : "编辑项目启动配置")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(ModernTheme.textPrimary)
 
                 Spacer()
 
@@ -50,12 +47,12 @@ struct ModernProjectEditor: View {
                 .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
             .background(ModernTheme.surface)
 
             Rectangle()
-                .fill(ModernTheme.border)
-                .frame(height: 1)
+                .fill(ModernTheme.border.opacity(0.45))
+                .frame(height: 0.5)
 
             // 错误提示横幅
             if let error = errorMessage {
@@ -63,47 +60,47 @@ struct ModernProjectEditor: View {
                     Image(systemName: "exclamationmark.octagon.fill")
                         .foregroundStyle(ModernTheme.danger)
                     Text(error)
-                        .font(.system(size: 12))
-                        .foregroundStyle(ModernTheme.textPrimary)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ModernTheme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button {
                         errorMessage = nil
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(ModernTheme.textTertiary)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(ModernTheme.danger)
+                            .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressStyle(isCircle: true))
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 10)
                 .background(ModernTheme.dangerBg)
 
                 Rectangle()
-                    .fill(ModernTheme.border)
-                    .frame(height: 1)
+                    .fill(ModernTheme.border.opacity(0.45))
+                    .frame(height: 0.5)
             }
 
             // 滚动表单主体
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     // 基本信息卡片
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("基本信息")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(ModernTheme.textSecondary)
+                            .padding(.leading, 4)
 
-                        VStack(spacing: 10) {
+                        VStack(spacing: 12) {
                             EditorFieldRow(label: "项目名称") {
-                                TextField("例如：football 后端与管理台", text: $editedProject.name)
-                                    .textFieldStyle(.roundedBorder)
+                                DockTextField(placeholder: "例如：football 后端与管理台", text: $editedProject.name)
                             }
 
                             EditorFieldRow(label: "项目目录") {
                                 HStack(spacing: 8) {
-                                    TextField("/Users/you/Documents/project", text: $editedProject.path)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.system(size: 12, design: .monospaced))
+                                    DockTextField(placeholder: "/Users/you/Documents/project", text: $editedProject.path, monospaced: true)
                                     Button("选择…") {
                                         chooseProjectDirectory()
                                     }
@@ -112,25 +109,25 @@ struct ModernProjectEditor: View {
                             }
 
                             EditorFieldRow(label: "备注说明") {
-                                TextField("可选备注（显示在详情头部）", text: $editedProject.note)
-                                    .textFieldStyle(.roundedBorder)
+                                DockTextField(placeholder: "可选备注（显示在详情头部）", text: $editedProject.note)
                             }
                         }
-                        .padding(14)
-                        .background(ModernTheme.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .padding(16)
+                        .background(ModernTheme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                     }
 
                     // 启动项卡片列表
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("启动单元（\(editedProject.units.count)）")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(ModernTheme.textSecondary)
                             Spacer()
                             Text("启用多个启动单元时将按顺序依次启动")
-                                .font(.system(size: 11))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(ModernTheme.textTertiary)
                         }
+                        .padding(.horizontal, 4)
 
                         ForEach($editedProject.units) { $unit in
                             LaunchUnitEditorCard(
@@ -150,10 +147,13 @@ struct ModernProjectEditor: View {
                         .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small, fullWidth: true))
                     }
                 }
-                .padding(size.width < 480 ? 10 : 20)
+                .padding(size.width < 480 ? 12 : 20)
+                .hideScrollBars()
             }
+            .scrollIndicators(.hidden)
         }
         .frame(width: min(size.width - 12, 720), height: min(size.height - 56, 670))
+        .foregroundStyle(ModernTheme.textPrimary)
         .background(ModernTheme.background)
         .tint(ModernTheme.primary)
     }
@@ -197,118 +197,98 @@ private struct LaunchUnitEditorCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Toggle(isOn: $unit.enabled) {
-                    Text(unit.name.isEmpty ? "未命名启动项" : unit.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ModernTheme.textPrimary)
-                }
-                .toggleStyle(DockSwitch())
-                .controlSize(.small)
+            HStack(spacing: 10) {
+                Text(unit.name.isEmpty ? "未命名启动项" : unit.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(ModernTheme.textPrimary)
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 8)
+
+                Toggle(isOn: $unit.enabled) {
+                    Text(unit.enabled ? "已启用" : "已停用")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ModernTheme.textSecondary)
+                }
+                .toggleStyle(DockSwitch(compact: true))
 
                 if canRemove {
                     Button(role: .destructive, action: onRemove) {
                         Label("移除", systemImage: "trash")
-                            .font(.system(size: 13))
-                            .foregroundStyle(ModernTheme.danger)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ModernButtonStyle(variant: .danger, size: .xs))
                 }
             }
 
-            Divider().overlay(ModernTheme.border)
+            Rectangle().fill(ModernTheme.border.opacity(0.4)).frame(height: 0.5)
 
             EditorFieldRow(label: "单元名称") {
-                TextField("例如：API 服务", text: $unit.name)
-                    .textFieldStyle(.roundedBorder)
+                DockTextField(placeholder: "例如：API 服务", text: $unit.name)
             }
 
             EditorFieldRow(label: "启动命令") {
-                TextField("例如 pnpm dev 或 cargo run", text: $unit.command)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
+                DockTextField(placeholder: "例如 pnpm dev 或 cargo run", text: $unit.command, monospaced: true)
             }
 
-            DisclosureGroup(isExpanded: $showAdvanced) {
+            collapsibleHeader("工作目录与后台守护选项", expanded: $showAdvanced)
+            if showAdvanced {
                 VStack(alignment: .leading, spacing: 10) {
                     EditorFieldRow(label: "工作目录") {
-                        TextField("相对项目根目录，默认为 .", text: $unit.directory)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
+                        DockTextField(placeholder: "相对项目根目录，默认为 .", text: $unit.directory, monospaced: true)
                     }
                     EditorFieldRow(label: "日志文件") {
-                        TextField("可选：已有业务日志文件路径", text: $unit.logFile)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
+                        DockTextField(placeholder: "可选：已有业务日志文件路径", text: $unit.logFile, monospaced: true)
                     }
-                    Toggle("后台守护模式", isOn: $unit.detached).toggleStyle(DockSwitch())
-                        .font(.system(size: 12))
+                    Toggle("后台守护模式", isOn: $unit.detached)
+                        .toggleStyle(DockSwitch(compact: true))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ModernTheme.textPrimary)
                         .padding(.top, 2)
 
                     if unit.detached {
                         EditorFieldRow(label: "停止命令") {
-                            TextField("例如：./go-start stop admin", text: $unit.stopCommand)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12, design: .monospaced))
+                            DockTextField(placeholder: "例如：./go-start stop admin", text: $unit.stopCommand, monospaced: true)
                         }
                         EditorFieldRow(label: "PID 文件") {
-                            TextField("例如：.run/admin.pid", text: $unit.pidFile)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12, design: .monospaced))
+                            DockTextField(placeholder: "例如：.run/admin.pid", text: $unit.pidFile, monospaced: true)
                         }
                         EditorFieldRow(label: "可执行文件") {
-                            TextField("后台二进制相对或绝对路径", text: $unit.executable)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12, design: .monospaced))
+                            DockTextField(placeholder: "后台二进制相对或绝对路径", text: $unit.executable, monospaced: true)
                         }
                     }
                 }
-                .padding(.top, 8)
-            } label: {
-                Text("工作目录与后台守护选项")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ModernTheme.textSecondary)
+                .padding(.top, 2)
             }
 
-            DisclosureGroup(isExpanded: $showEndpoints) {
+            collapsibleHeader("服务地址与 HTTP 就绪检查（\(unit.endpoints.count)）", expanded: $showEndpoints)
+            if showEndpoints {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach($unit.endpoints) { $endpoint in
                         VStack(spacing: 8) {
                             HStack(spacing: 8) {
-                                TextField("服务名称", text: $endpoint.name)
-                                    .textFieldStyle(.roundedBorder)
+                                DockTextField(placeholder: "服务名称", text: $endpoint.name, fill: ModernTheme.surface)
 
-                                Picker("类型", selection: $endpoint.role) {
-                                    Text("自动识别").tag(nil as ServiceRole?)
-                                    ForEach(ServiceRole.allCases, id: \.self) { role in
-                                        Text(role.label).tag(Optional(role))
-                                    }
-                                }
-                                .labelsHidden().frame(maxWidth: 100)
+                                roleDropdown(selection: $endpoint.role)
 
                                 Button {
                                     unit.endpoints.removeAll { $0.id == endpoint.id }
                                 } label: {
                                     Image(systemName: "minus.circle.fill")
+                                        .font(.system(size: 16))
                                         .foregroundStyle(ModernTheme.danger)
+                                        .frame(width: 28, height: 28)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(PressStyle(isCircle: true))
                                 .help("移除此服务检查")
                             }
 
                             VStack(spacing: 8) {
-                                TextField("打开地址 (http://localhost:3000)", text: $endpoint.url)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 13, design: .monospaced))
-                                TextField("就绪检查 (http://localhost:3000/health)", text: $endpoint.healthURL)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 13, design: .monospaced))
+                                DockTextField(placeholder: "打开地址 (http://localhost:3000)", text: $endpoint.url, monospaced: true, fill: ModernTheme.surface)
+                                DockTextField(placeholder: "就绪检查 (http://localhost:3000/health)", text: $endpoint.healthURL, monospaced: true, fill: ModernTheme.surface)
                             }
                         }
-                        .padding(10)
-                        .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(12)
+                        .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
 
                     Button {
@@ -322,22 +302,63 @@ private struct LaunchUnitEditorCard: View {
                         )
                     } label: {
                         Label("添加服务地址与就绪检查", systemImage: "plus.circle")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                     }
                     .buttonStyle(ModernButtonStyle(variant: .ghost, size: .xs))
                 }
-                .padding(.top, 8)
-            } label: {
-                Text("服务地址与 HTTP 就绪检查（\(unit.endpoints.count)）")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ModernTheme.textSecondary)
+                .padding(.top, 2)
             }
         }
         .onAppear {
             showAdvanced = unit.detached || unit.directory != "." || !unit.logFile.isEmpty
             showEndpoints = !unit.endpoints.isEmpty
         }
-        .padding(14)
-        .background(ModernTheme.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .padding(16)
+        .background(ModernTheme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func collapsibleHeader(_ title: String, expanded: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) { expanded.wrappedValue.toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .rotationEffect(.degrees(expanded.wrappedValue ? 90 : 0))
+                Text(title).font(.system(size: 12.5, weight: .semibold))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(ModernTheme.textSecondary)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(cornerRadius: 8))
+    }
+
+    private func roleDropdown(selection: Binding<ServiceRole?>) -> some View {
+        let items: [MenuAction] = [
+            MenuAction(title: "自动识别", isSelected: selection.wrappedValue == nil) { selection.wrappedValue = nil }
+        ] + ServiceRole.allCases.map { role in
+            MenuAction(title: role.label, isSelected: selection.wrappedValue == role) { selection.wrappedValue = role }
+        }
+        return NativeMenuButton(items: items, alignment: .trailing, matchWidth: true, accessibilityTitle: "服务类型") {
+            HStack(spacing: 6) {
+                Text(selection.wrappedValue?.label ?? "自动识别")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(ModernTheme.textPrimary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ModernTheme.textSecondary)
+            }
+            .padding(.horizontal, 10)
+            .frame(minWidth: 96, idealHeight: 34, maxHeight: 34)
+            .background(ModernTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(ModernTheme.border.opacity(0.45), lineWidth: 0.75)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
     }
 }

@@ -38,8 +38,13 @@ final class ProjectStore: ObservableObject {
     /// Keep UI fixtures independent of other development servers running on this Mac.
     func preparePreview(servers: [ExternalService] = []) {
         services = servers
+        let firstID = projects.first?.id
+        let portSeries = [0, 0, 1, 2, 2, 4, 2, 3, 3, 4, 4, 6, 5, 3, 2, 2]
+        let unitSeries = [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        let projectPorts = [0, 0, 1, 1, 2, 2, 1, 2, 2, 2, 2, 3, 2, 2, 2, 2]
         samples = [0, 0, 1, 1, 2, 2, 1, 1, 1, 2, 2, 3, 2, 2, 1, 1].enumerated().map { index, count in
-            RuntimeSample(projects: count, ports: [0, 0, 1, 2, 2, 4, 2, 3, 3, 4, 4, 6, 5, 3, 2, 2][index])
+            let byProject = firstID.map { [$0: RuntimeSample.Counts(units: unitSeries[index], ports: projectPorts[index])] } ?? [:]
+            return RuntimeSample(projects: count, ports: portSeries[index], byProject: byProject)
         }
     }
 

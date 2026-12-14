@@ -26,18 +26,31 @@ struct MenuPanel: View {
                 ModernSearchBar(text: $query, placeholder: "搜索项目", compact: true)
             }
             if projects.isEmpty {
-                Button(store.projects.isEmpty ? "打开工作台导入项目" : "未找到项目") { openProject(nil, false) }
-                    .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
+                VStack(spacing: 8) {
+                    Text(store.projects.isEmpty ? "尚未添加本地项目" : "未找到匹配项目")
+                        .font(.system(size: 13)).foregroundStyle(ModernTheme.textSecondary)
+                    if store.projects.isEmpty {
+                        Button("打开工作台导入项目") { openProject(nil, false) }
+                            .buttonStyle(ModernButtonStyle(variant: .secondary, size: .xs))
+                    } else {
+                        Button("清除搜索") { query = "" }
+                            .buttonStyle(ModernButtonStyle(variant: .secondary, size: .xs))
+                    }
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 16)
             } else {
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 4) {
                         ForEach(projects) { project in
                             MenuProjectRow(store: store, project: project, openProject: openProject)
                         }
                     }
+                    .hideScrollBars()
                 }
+                .scrollIndicators(.hidden)
                 .frame(height: CGFloat(min(projects.count, AppConfiguration.maxVisibleMenuItems)) * 64 - 4)
             }
+            Rectangle().fill(ModernTheme.border.opacity(0.4)).frame(height: 0.5).padding(.top, 2)
             HStack {
                 Button("管理项目") { openProject(nil, false) }
                 Spacer()
@@ -82,15 +95,16 @@ private struct MenuProjectRow: View {
                 Button("停止") { stop() }.buttonStyle(ModernButtonStyle(variant: .danger, size: .xs)).disabled(!canStop)
             } else { ServiceLinks(endpoints: endpoints) }
             NativeMenuButton(items: [
-                MenuAction(title: "项目详情") { openProject(project.id, false) },
-                MenuAction(title: "查看日志") { openProject(project.id, true) },
-                MenuAction(title: "在访达中显示") { NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) },
+                MenuAction(title: "项目详情", icon: "macwindow") { openProject(project.id, false) },
+                MenuAction(title: "查看日志", icon: "terminal") { openProject(project.id, true) },
+                MenuAction(title: "在访达中显示", icon: "folder") { NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) },
                 .separator,
-                MenuAction(title: "停止项目", isEnabled: canStop) { stop() },
-                MenuAction(title: "重启项目", isEnabled: !busy && store.canRestart(project)) { stop(true) }
-            ], accessibilityTitle: "\(project.name) 的更多操作") {
+                MenuAction(title: "停止项目", isEnabled: canStop, icon: "stop.fill") { stop() },
+                MenuAction(title: "重启项目", isEnabled: !busy && store.canRestart(project), icon: "arrow.clockwise") { stop(true) }
+            ], alignment: .trailing, hoverShape: .circle, accessibilityTitle: "\(project.name) 的更多操作") {
                 Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold))
-                    .frame(width: 32, height: 32).contentShape(Rectangle())
+                    .foregroundStyle(ModernTheme.textSecondary)
+                    .frame(width: 32, height: 32).contentShape(Circle())
             }
         }.padding(.horizontal, 10).frame(height: 60)
             .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

@@ -151,7 +151,7 @@ struct StatusVisual {
         case "启动失败", "需要关注":
             return StatusVisual(text: status, color: ModernTheme.danger, background: ModernTheme.dangerBg, icon: "exclamationmark.triangle.fill", isRunning: status == "需要关注", isBusy: false)
         case "已停止", "未添加":
-            return StatusVisual(text: status, color: ModernTheme.textTertiary, background: ModernTheme.surfaceSubtle, icon: "circle", isRunning: false, isBusy: false)
+            return StatusVisual(text: status, color: ModernTheme.textSecondary, background: ModernTheme.surfaceHover, icon: "circle", isRunning: false, isBusy: false)
         default:
             return StatusVisual(text: status, color: ModernTheme.primary, background: ModernTheme.primarySoft, icon: "arrow.triangle.2.circlepath", isRunning: false, isBusy: true)
         }
@@ -168,12 +168,14 @@ struct StatusVisual {
         case .occupied(let pid):
             return StatusVisual(text: "占用 (PID \(String(pid)))", color: ModernTheme.danger, background: ModernTheme.dangerBg, icon: "xmark.octagon.fill", isRunning: false, isBusy: false)
         case .stopped:
-            return StatusVisual(text: "未监听", color: ModernTheme.textTertiary, background: ModernTheme.surfaceSubtle, icon: "minus.circle", isRunning: false, isBusy: false)
+            return StatusVisual(text: "未监听", color: ModernTheme.textSecondary, background: ModernTheme.surfaceHover, icon: "minus.circle", isRunning: false, isBusy: false)
         }
     }
 }
 
 struct PressStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 14
+    var isCircle = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
@@ -181,7 +183,12 @@ struct PressStyle: ButtonStyle {
         configuration.label
             .opacity(enabled ? (configuration.isPressed ? 0.76 : 1) : 0.48)
             .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
-            .overlay { if focused { RoundedRectangle(cornerRadius: 14).strokeBorder(ModernTheme.primary, lineWidth: 2) } }
+            .overlay {
+                if focused {
+                    if isCircle { Circle().strokeBorder(ModernTheme.primary, lineWidth: 2) }
+                    else { RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(ModernTheme.primary, lineWidth: 2) }
+                }
+            }
             .animation(reduced ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
@@ -192,9 +199,6 @@ struct ModernButtonStyle: ButtonStyle {
     var fullWidth = false
     enum Variant { case primary, secondary, ghost, danger }
     enum Size { case xs, small, medium, large }
-    @Environment(\.isFocused) private var focused
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.isEnabled) private var enabled
 
     func foregroundColor(isPressed: Bool) -> Color {
         let base: Color
@@ -207,28 +211,54 @@ struct ModernButtonStyle: ButtonStyle {
         return isPressed ? base.opacity(0.8) : base
     }
 
-    private var fill: Color {
-        switch variant {
-        case .primary: return ModernTheme.fill
-        case .secondary: return ModernTheme.primarySoft
-        case .danger: return ModernTheme.dangerBg
-        case .ghost: return .clear
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        ButtonContent(style: self, configuration: configuration)
     }
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: size == .xs ? 12 : size == .small ? 13 : 15, weight: .semibold))
-            .lineLimit(1)
-            .foregroundStyle(foregroundColor(isPressed: configuration.isPressed))
-            .padding(.horizontal, size == .xs ? 10 : 15)
-            .frame(maxWidth: fullWidth ? .infinity : nil)
-            .frame(height: size == .xs ? 32 : size == .small ? 36 : 44)
-            .background(fill, in: Capsule())
-            .overlay { if focused { Capsule().strokeBorder(ModernTheme.primary, lineWidth: 2) } }
-            .contentShape(Capsule())
-            .opacity(enabled ? 1 : 0.5)
-            .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
-            .animation(reduced ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
+    private struct ButtonContent: View {
+        let style: ModernButtonStyle
+        let configuration: Configuration
+        @Environment(\.isFocused) private var focused
+        @Environment(\.accessibilityReduceMotion) private var reduced
+        @Environment(\.isEnabled) private var enabled
+        @ViewState private var hovered = false
+
+        private var fill: Color {
+            switch style.variant {
+            case .primary: return ModernTheme.fill
+            case .secondary: return ModernTheme.primarySoft
+            case .danger: return ModernTheme.dangerBg
+            case .ghost: return hovered && enabled ? ModernTheme.surfaceHover : .clear
+            }
+        }
+
+        private var hoverOverlay: Color {
+            guard hovered && enabled && !configuration.isPressed else { return .clear }
+            switch style.variant {
+            case .primary: return Color.white.opacity(0.1)
+            case .secondary: return ModernTheme.primary.opacity(0.08)
+            case .danger: return ModernTheme.danger.opacity(0.08)
+            case .ghost: return .clear
+            }
+        }
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: style.size == .xs ? 12 : style.size == .small ? 13 : 15, weight: .semibold))
+                .lineLimit(1)
+                .foregroundStyle(style.foregroundColor(isPressed: configuration.isPressed))
+                .padding(.horizontal, style.size == .xs ? 10 : 15)
+                .frame(maxWidth: style.fullWidth ? .infinity : nil)
+                .frame(height: style.size == .xs ? 32 : style.size == .small ? 36 : 44)
+                .background(fill, in: Capsule())
+                .overlay(hoverOverlay, in: Capsule())
+                .overlay { if focused { Capsule().strokeBorder(ModernTheme.primary, lineWidth: 2) } }
+                .contentShape(Capsule())
+                .opacity(enabled ? 1 : 0.5)
+                .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
+                .animation(reduced ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
+                .onHover { hovered = $0 }
+        }
     }
 }
 
@@ -252,7 +282,7 @@ struct IconActionButton: View {
             .background(isActive ? ModernTheme.primarySoft : hovered ? ModernTheme.surfaceHover : .clear, in: Capsule())
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressStyle())
+        .buttonStyle(PressStyle(cornerRadius: max(size, 32) / 2))
         .help(helpText)
         .accessibilityLabel(helpText.isEmpty ? title ?? icon : helpText)
         .onHover { hovered = $0 }
@@ -298,23 +328,28 @@ struct ProjectIconView: View {
 }
 
 struct DockSwitch: ToggleStyle {
+    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
+        let width: CGFloat = compact ? 42 : 52
+        let height: CGFloat = compact ? 24 : 32
+        let thumb: CGFloat = compact ? 18 : 24
+        let inset: CGFloat = compact ? 3 : 4
         Button { configuration.isOn.toggle() } label: {
-            HStack {
+            HStack(spacing: compact ? 8 : 10) {
                 configuration.label
-                Spacer(minLength: 8)
+                if !compact { Spacer(minLength: 8) }
                 Capsule().fill(configuration.isOn ? ModernTheme.fill : ModernTheme.surfaceHover)
-                    .frame(width: 52, height: 32)
+                    .frame(width: width, height: height)
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                         Circle().fill(configuration.isOn ? ModernTheme.onFill : ModernTheme.textSecondary)
-                            .frame(width: 24, height: 24).padding(4)
+                            .frame(width: thumb, height: thumb).padding(inset)
                     }
                     .animation(reduced ? nil : .easeInOut(duration: 0.3), value: configuration.isOn)
             }
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .frame(minHeight: compact ? 30 : 44).contentShape(Rectangle())
         }
-        .buttonStyle(PressStyle()).accessibilityValue(configuration.isOn ? "已开启" : "已关闭")
+        .buttonStyle(PressStyle(cornerRadius: 12)).accessibilityValue(configuration.isOn ? "已开启" : "已关闭")
     }
 }
 
@@ -327,38 +362,55 @@ struct SegmentGroup<Option: Hashable>: View {
     var body: some View {
         HStack(spacing: 3) {
             ForEach(options, id: \.self) { option in
-                let selected = option == selection
-                Button { selection = option } label: {
-                    HStack(spacing: 4) {
-                        if selected { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)) }
-                        Text(label(option)).lineLimit(1).minimumScaleFactor(0.82)
-                    }
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity).frame(height: 40)
-                    .foregroundStyle(selected ? ModernTheme.onFill : ModernTheme.textSecondary)
-                    .background(selected ? ModernTheme.fill : ModernTheme.surfaceHover,
-                                in: RoundedRectangle(cornerRadius: selected ? 20 : 10, style: .continuous))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressStyle())
-                .accessibilityLabel(label(option)).accessibilityAddTraits(selected ? .isSelected : [])
+                SegmentOptionButton(title: label(option), selected: option == selection) { selection = option }
             }
         }
         .clipShape(Capsule())
         .animation(reduced ? nil : .easeInOut(duration: 0.24), value: selection)
     }
 }
+
+private struct SegmentOptionButton: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let radius: CGFloat = selected ? 20 : 10
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if selected { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)) }
+                Text(title).lineLimit(1).minimumScaleFactor(0.82)
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .frame(maxWidth: .infinity).frame(height: 40)
+            .foregroundStyle(selected ? ModernTheme.onFill : ModernTheme.textSecondary)
+            .background(selected ? ModernTheme.fill : ModernTheme.surfaceHover,
+                        in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(hovered && !selected ? ModernTheme.textPrimary.opacity(0.05) : .clear,
+                     in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(cornerRadius: radius))
+        .onHover { hovered = $0 }
+        .accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct ModernSearchBar: View {
     @Binding var text: String
     let placeholder: String
     var shortcutHint: String? = nil
     var compact = false
+    var fill: Color? = nil
     var requestedFocus: Binding<Bool>? = nil
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
+                .font(.system(size: compact ? 12 : 14, weight: .medium))
                 .foregroundStyle(focused ? ModernTheme.primary : ModernTheme.textSecondary)
             TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundColor(ModernTheme.textTertiary))
                 .font(.system(size: compact ? 13 : 15))
@@ -372,18 +424,86 @@ struct ModernSearchBar: View {
             if !text.isEmpty {
                 Button { text = ""; focused = true } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(ModernTheme.textSecondary)
-                        .frame(width: 28, height: 28)
-                }.buttonStyle(PressStyle()).accessibilityLabel("清除搜索")
+                        .frame(width: 24, height: 24)
+                }.buttonStyle(PressStyle(isCircle: true)).accessibilityLabel("清除搜索")
             } else if let shortcutHint, !focused {
                 Text(shortcutHint).font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ModernTheme.textSecondary).padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(ModernTheme.textSecondary).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
         }
         .padding(.horizontal, 12)
         .frame(height: compact ? 32 : 40)
-        .background(ModernTheme.surface, in: Capsule())
-        .overlay { if focused { Capsule().strokeBorder(ModernTheme.primary, lineWidth: 2) } }
+        .background(fill ?? (compact ? ModernTheme.surfaceSubtle : ModernTheme.surface), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(focused ? ModernTheme.primary : ModernTheme.border.opacity(0.45),
+                                   lineWidth: focused ? 2 : 0.75)
+        }
+    }
+}
+
+struct DockTextField: View {
+    let placeholder: String
+    @Binding var text: String
+    var monospaced = false
+    var fill: Color = ModernTheme.surfaceSubtle
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundColor(ModernTheme.textTertiary))
+            .font(.system(size: monospaced ? 12.5 : 13.5, design: monospaced ? .monospaced : .default))
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .padding(.horizontal, 11)
+            .frame(height: 34)
+            .background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(focused ? ModernTheme.primary : ModernTheme.border.opacity(0.45),
+                                  lineWidth: focused ? 1.5 : 0.75)
+            }
+    }
+}
+
+private final class ScrollBarHidingNSView: NSView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        apply()
+        DispatchQueue.main.async { [weak self] in self?.apply() }
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        apply()
+    }
+
+    override func layout() {
+        super.layout()
+        apply()
+    }
+
+    func apply() {
+        guard let scrollView = enclosingScrollView else { return }
+        if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
+        if scrollView.hasVerticalScroller { scrollView.hasVerticalScroller = false }
+        if scrollView.hasHorizontalScroller { scrollView.hasHorizontalScroller = false }
+        if scrollView.verticalScroller?.isHidden == false { scrollView.verticalScroller?.isHidden = true }
+        if scrollView.horizontalScroller?.isHidden == false { scrollView.horizontalScroller?.isHidden = true }
+    }
+}
+
+private struct ScrollBarHider: NSViewRepresentable {
+    func makeNSView(context: Context) -> ScrollBarHidingNSView { ScrollBarHidingNSView() }
+    func updateNSView(_ nsView: ScrollBarHidingNSView, context: Context) {
+        nsView.apply()
+        DispatchQueue.main.async { nsView.apply() }
+    }
+}
+
+extension View {
+    /// Hide macOS legacy scrollbar gutters while preserving wheel, trackpad, and programmatic scrolling.
+    func hideScrollBars() -> some View {
+        background(ScrollBarHider().frame(width: 0, height: 0).allowsHitTesting(false))
     }
 }
 
@@ -393,6 +513,8 @@ struct MenuAction {
     let title: String
     var role: Role = .normal
     var isEnabled: Bool = true
+    var isSelected: Bool = false
+    var icon: String? = nil
     var action: () -> Void = {}
 
     static var separator: MenuAction { MenuAction(title: "", role: .separator) }
@@ -404,25 +526,32 @@ private final class MenuTarget: NSObject {
     @objc func invoke() { handler() }
 }
 
+private final class AnchorBox { weak var view: NSView? }
+
 private struct AnchorViewReader: NSViewRepresentable {
-    let onResolve: (NSView) -> Void
+    let box: AnchorBox
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async { onResolve(view) }
+        box.view = view
         return view
     }
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { onResolve(nsView) }
+        box.view = nsView
     }
 }
 
 struct NativeMenuButton<Label: View>: View {
+    enum HoverShape { case none, circle, capsule }
     let items: [MenuAction]
     var style: ModernButtonStyle? = nil
+    var alignment: HorizontalAlignment = .leading
+    var matchWidth = false
+    var hoverShape: HoverShape = .none
     var accessibilityTitle: String = ""
     @ViewBuilder let label: () -> Label
 
-    @ViewState private var anchorView: NSView?
+    @ViewState private var anchor = AnchorBox()
+    @ViewState private var hovered = false
 
     var body: some View {
         Group {
@@ -430,18 +559,31 @@ struct NativeMenuButton<Label: View>: View {
                 Button(action: showMenu, label: label)
                     .buttonStyle(style)
             } else {
-                Button(action: showMenu, label: label)
-                    .buttonStyle(PressStyle())
+                Button(action: showMenu) {
+                    label()
+                        .background {
+                            if hovered {
+                                switch hoverShape {
+                                case .circle: Circle().fill(ModernTheme.surfaceHover)
+                                case .capsule: Capsule().fill(ModernTheme.surfaceHover)
+                                case .none: Color.clear
+                                }
+                            }
+                        }
+                }
+                .buttonStyle(PressStyle(cornerRadius: hoverShape == .capsule ? 18 : 14, isCircle: hoverShape == .circle))
+                .onHover { hovered = $0 }
             }
         }
-        .background(AnchorViewReader { anchorView = $0 })
+        .background(AnchorViewReader(box: anchor))
         .accessibilityLabel(accessibilityTitle)
     }
 
     private func showMenu() {
-        guard let view = anchorView else { return }
+        guard let view = anchor.view else { return }
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.font = .systemFont(ofSize: 13)
         for entry in items {
             if entry.role == .separator {
                 menu.addItem(.separator())
@@ -451,15 +593,26 @@ struct NativeMenuButton<Label: View>: View {
             let item = NSMenuItem(title: entry.title, action: #selector(MenuTarget.invoke), keyEquivalent: "")
             item.target = target
             item.isEnabled = entry.isEnabled
+            item.state = entry.isSelected ? .on : .off
             item.representedObject = target
+            if let icon = entry.icon {
+                let symbol = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+                symbol?.isTemplate = true
+                item.image = symbol
+            }
             if entry.role == .destructive && entry.isEnabled {
                 item.attributedTitle = NSAttributedString(
                     string: entry.title,
-                    attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.menuFont(ofSize: 0)]
+                    attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.systemFont(ofSize: 13)]
                 )
             }
             menu.addItem(item)
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: view)
+        if matchWidth {
+            menu.minimumWidth = max(view.bounds.width, 136)
+        }
+        menu.update()
+        let x: CGFloat = alignment == .trailing ? view.bounds.width - menu.size.width : 0
+        menu.popUp(positioning: nil, at: NSPoint(x: x, y: -4), in: view)
     }
 }

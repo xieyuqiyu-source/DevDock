@@ -18,11 +18,9 @@ struct ModernProjectDetail: View {
             let initial = layout.phone ? available * (expanded ? 0.90 : 0.56) : customHeight
             let height = min(available * 0.94, max(min(AppConfiguration.minLogDrawerHeight, available * 0.56), initial + drag))
             VStack(spacing: 0) {
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: layout.gap) {
-                        OverviewStrip(store: store, project: project, detail: true) {
-                            NSWorkspace.shared.open(URL(fileURLWithPath: project.path))
-                        }
+                        OverviewStrip(store: store, project: project, detail: true) { }
                         if let notice = store.notices[project.id] {
                             Label(notice, systemImage: "exclamationmark.triangle.fill")
                                 .font(.system(size: 14)).foregroundStyle(ModernTheme.danger)
@@ -64,9 +62,11 @@ struct ModernProjectDetail: View {
                     }
                     .frame(maxWidth: layout.maxWidth)
                     .padding(.horizontal, layout.margin).padding(.top, 6)
-                    .padding(.bottom, layout.phone && !showingLogs ? 100 : 24)
+                    .padding(.bottom, layout.phone && !showingLogs ? 104 : 24)
                     .frame(maxWidth: .infinity)
+                    .hideScrollBars()
                 }
+                .scrollIndicators(.hidden)
                 if showingLogs {
                     VStack(spacing: 0) {
                         Button {
@@ -75,10 +75,10 @@ struct ModernProjectDetail: View {
                                 customHeight = expanded ? available * 0.82 : AppConfiguration.defaultLogDrawerHeight
                             }
                         } label: {
-                            Capsule().fill(ModernTheme.textTertiary).frame(width: 46, height: 4)
+                            Capsule().fill(ModernTheme.textTertiary.opacity(0.6)).frame(width: 44, height: 4)
                                 .frame(maxWidth: .infinity).frame(height: 20).contentShape(Rectangle())
                         }
-                        .buttonStyle(PressStyle())
+                        .buttonStyle(PressStyle(cornerRadius: 8))
                         .accessibilityLabel(expanded ? "缩小日志面板" : "展开日志面板")
                         .help("拖动调整日志面板，点击切换高度")
                         .simultaneousGesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
@@ -91,22 +91,42 @@ struct ModernProjectDetail: View {
                     }
                     .frame(height: height)
                     .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(ModernTheme.surface)
-                        .shadow(color: .black.opacity(0.12), radius: 14, y: -4))
+                        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+                            .strokeBorder(ModernTheme.border.opacity(0.4), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.14), radius: 14, y: -4))
                     .padding(.horizontal, layout.phone ? 0 : 10).padding(.bottom, layout.phone ? 0 : 8)
                 } else if !layout.phone {
-                    Button { showingLogs = true } label: {
-                        HStack {
-                            Image(systemName: "terminal").foregroundStyle(ModernTheme.primary)
-                            Text("日志与运行记录").font(.system(size: 15, weight: .semibold))
-                            Spacer()
-                            Text("⌘L").foregroundStyle(ModernTheme.textSecondary)
-                            Image(systemName: "chevron.up")
-                        }
-                        .padding(.horizontal, 22).frame(height: 46).background(ModernTheme.surface)
-                    }.buttonStyle(PressStyle())
+                    LogBarTrigger { showingLogs = true }
                 }
             }
         }
+    }
+}
+
+private struct LogBarTrigger: View {
+    let open: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Image(systemName: "terminal").foregroundStyle(ModernTheme.primary)
+                Text("日志与运行记录").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Text("⌘L").font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ModernTheme.textSecondary)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                Image(systemName: "chevron.up").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ModernTheme.textSecondary)
+            }
+            .padding(.horizontal, 22).frame(height: 44)
+            .background(hovered ? ModernTheme.surfaceSubtle : ModernTheme.surface)
+            .overlay(alignment: .top) { Rectangle().fill(ModernTheme.border.opacity(0.45)).frame(height: 0.5) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(cornerRadius: 0))
+        .onHover { hovered = $0 }
     }
 }
 
@@ -115,6 +135,7 @@ private struct ServiceCard: View {
     let project: Project
     let unit: LaunchUnit
     @Environment(\.dockLayout) private var layout
+    @ViewState private var showConfig = false
     var body: some View {
         let active = store.isActive(unit)
         let busy = store.busy.contains(project.id)
@@ -167,16 +188,43 @@ private struct ServiceCard: View {
                         }
                     }.padding(14).background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: layout.insetRadius, style: .continuous))
                 }
-                DisclosureGroup("启动配置") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(ModernTheme.abbreviatedPath(project.resolved(unit.directory)))
-                        Text(unit.command)
-                        if unit.detached { Text(unit.stopCommand) }
-                        if !unit.logFile.isEmpty { Text("日志 · " + unit.logFile) }
-                    }.font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                }.font(.system(size: 13, weight: .semibold)).foregroundStyle(ModernTheme.textSecondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) { showConfig.toggle() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .rotationEffect(.degrees(showConfig ? 90 : 0))
+                            Text("启动配置")
+                                .font(.system(size: 13, weight: .semibold))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(ModernTheme.textSecondary)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle(cornerRadius: 8))
+                    if showConfig {
+                        VStack(alignment: .leading, spacing: 6) {
+                            configLine("目录", ModernTheme.abbreviatedPath(project.resolved(unit.directory)))
+                            configLine("命令", unit.command)
+                            if unit.detached && !unit.stopCommand.isEmpty { configLine("停止", unit.stopCommand) }
+                            if !unit.logFile.isEmpty { configLine("日志", unit.logFile) }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
             }
+        }
+    }
+
+    private func configLine(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(ModernTheme.textTertiary).frame(width: 32, alignment: .leading)
+            Text(value).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(ModernTheme.textSecondary).textSelection(.enabled)
         }
     }
 }

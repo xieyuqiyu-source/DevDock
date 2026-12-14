@@ -26,41 +26,33 @@ struct EnhancedLogViewer: View {
             (filterLevel == .all || filterLevel == $0.level) &&
             (searchText.isEmpty || $0.text.localizedCaseInsensitiveContains(searchText))
         }
-        VStack(spacing: 6) {
-            let stack = layout.available < 780 ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
-            stack {
-                HStack(spacing: 6) {
-                    NativeMenuButton(items: [MenuAction(title: "自动选择") { selectedSource = "" }] + sources.map { item in
-                        MenuAction(title: item.name) { selectedSource = item.id }
-                    }, style: ModernButtonStyle(variant: .secondary, size: .xs), accessibilityTitle: "日志来源 · " + source.name) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "terminal")
-                            Text(source.name).lineLimit(1).truncationMode(.middle)
-                            Image(systemName: "chevron.down")
-                        }
-                    }.frame(maxWidth: 240, alignment: .leading).help(source.url?.path ?? source.name)
-                    Spacer(minLength: 0)
-                    IconActionButton(icon: "arrow.down.to.line", isActive: autoScroll, size: 32,
-                                     helpText: autoScroll ? "暂停自动跟随" : "跟随最新日志") { autoScroll.toggle() }
-                    NativeMenuButton(items: [
-                        MenuAction(title: "复制当前筛选结果", isEnabled: !lines.isEmpty) { copy(lines) },
-                        MenuAction(title: source == .events ? "导出运行记录…" : "导出完整日志…") { export(source, entries: current.lines) },
-                        .separator,
-                        MenuAction(title: bookmarksOnly ? "显示全部行" : "仅查看书签", isEnabled: !bookmarks.isEmpty) { bookmarksOnly.toggle() },
-                        MenuAction(title: "清空书签", isEnabled: !bookmarks.isEmpty) { bookmarks.removeAll(); bookmarksOnly = false }
-                    ], accessibilityTitle: "复制、导出与书签") {
-                        Image(systemName: copied ? "checkmark" : "ellipsis").frame(width: 32, height: 32).contentShape(Rectangle())
-                    }
+        VStack(spacing: 8) {
+            let singleRow = layout.available >= 620
+            if singleRow {
+                HStack(spacing: 8) {
+                    sourceMenu(source: source, sources: sources)
+                    ModernSearchBar(text: $searchText, placeholder: "搜索日志", compact: true)
+                        .frame(maxWidth: 220)
+                    levelMenu(current: current)
+                    Spacer(minLength: 4)
+                    followButton(labeled: layout.available >= 740)
+                    moreMenu(lines: lines, current: current, source: source)
                     IconActionButton(icon: "xmark", size: 32, helpText: "收起日志 ⌘L", action: onClose)
                 }
-                HStack(spacing: 8) {
-                    ModernSearchBar(text: $searchText, placeholder: "搜索日志", compact: true)
-                    NativeMenuButton(items: LogLevel.allCases.map { level in
-                        MenuAction(title: level.rawValue + " · " + String(level == .all ? current.lines.count : current.lines.filter { $0.level == level }.count)) { filterLevel = level }
-                    }, style: ModernButtonStyle(variant: .secondary, size: .xs), accessibilityTitle: "按日志级别筛选") {
-                        Label(filterLevel.rawValue, systemImage: "line.3.horizontal.decrease")
-                    }.fixedSize()
-                }.frame(maxWidth: layout.available >= 780 ? 330 : .infinity)
+            } else {
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        sourceMenu(source: source, sources: sources)
+                        Spacer(minLength: 0)
+                        followButton(labeled: false)
+                        moreMenu(lines: lines, current: current, source: source)
+                        IconActionButton(icon: "xmark", size: 32, helpText: "收起日志 ⌘L", action: onClose)
+                    }
+                    HStack(spacing: 8) {
+                        ModernSearchBar(text: $searchText, placeholder: "搜索日志", compact: true)
+                        levelMenu(current: current)
+                    }
+                }
             }
             if source == .events && store.isExternal(project) {
                 Text("外部终端的历史输出无法回读。可切换到服务日志或重定向文件。")
@@ -104,6 +96,53 @@ struct EnhancedLogViewer: View {
         .onChange(of: sources.map(\.id)) { ids in if !ids.contains(selectedSource) { selectedSource = "" } }
     }
 
+    private func sourceMenu(source: LogSource, sources: [LogSource]) -> some View {
+        NativeMenuButton(items: [MenuAction(title: "自动选择", isSelected: selectedSource.isEmpty) { selectedSource = "" }] + sources.map { item in
+            MenuAction(title: item.name, isSelected: selectedSource == item.id) { selectedSource = item.id }
+        }, style: ModernButtonStyle(variant: .secondary, size: .xs), matchWidth: true, accessibilityTitle: "日志来源 · " + source.name) {
+            HStack(spacing: 5) {
+                Image(systemName: "terminal").font(.system(size: 11, weight: .semibold))
+                Text(source.name).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold)).opacity(0.75)
+            }
+        }
+        .frame(maxWidth: 210, alignment: .leading)
+        .help(source.url?.path ?? source.name)
+    }
+
+    private func levelMenu(current: LogPage) -> some View {
+        NativeMenuButton(items: LogLevel.allCases.map { level in
+            MenuAction(title: level.rawValue + " · " + String(level == .all ? current.lines.count : current.lines.filter { $0.level == level }.count),
+                       isSelected: filterLevel == level) { filterLevel = level }
+        }, style: ModernButtonStyle(variant: .secondary, size: .xs), alignment: .trailing, matchWidth: true, accessibilityTitle: "按日志级别筛选") {
+            HStack(spacing: 4) {
+                Image(systemName: "line.3.horizontal.decrease").font(.system(size: 11, weight: .semibold))
+                Text(filterLevel.rawValue)
+                Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold)).opacity(0.75)
+            }
+        }.fixedSize()
+    }
+
+    private func followButton(labeled: Bool) -> some View {
+        IconActionButton(icon: "arrow.down.to.line", title: labeled ? "跟随" : nil, isActive: autoScroll, size: 32,
+                         helpText: autoScroll ? "暂停自动跟随最新日志" : "自动跟随最新日志") { autoScroll.toggle() }
+    }
+
+    private func moreMenu(lines: [LogEntry], current: LogPage, source: LogSource) -> some View {
+        NativeMenuButton(items: [
+            MenuAction(title: "复制当前筛选结果", isEnabled: !lines.isEmpty, icon: "doc.on.doc") { copy(lines) },
+            MenuAction(title: source == .events ? "导出运行记录…" : "导出完整日志…", icon: "square.and.arrow.up") { export(source, entries: current.lines) },
+            .separator,
+            MenuAction(title: bookmarksOnly ? "显示全部行" : "仅查看书签", isEnabled: !bookmarks.isEmpty, isSelected: bookmarksOnly, icon: "bookmark") { bookmarksOnly.toggle() },
+            MenuAction(title: "清空书签", isEnabled: !bookmarks.isEmpty, icon: "bookmark.slash") { bookmarks.removeAll(); bookmarksOnly = false }
+        ], alignment: .trailing, hoverShape: .circle, accessibilityTitle: "复制、导出与书签") {
+            Image(systemName: copied ? "checkmark" : "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(copied ? ModernTheme.primary : ModernTheme.textSecondary)
+                .frame(width: 32, height: 32).contentShape(Circle())
+        }
+    }
+
     @ViewBuilder private func terminal(lines: [LogEntry], current: LogPage, source: LogSource) -> some View {
         if lines.isEmpty {
             VStack(spacing: 4) {
@@ -116,8 +155,8 @@ struct EnhancedLogViewer: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(lines) { line in
                             LogLineView(line: line, marked: bookmarks.contains(line.id)) {
                                 if bookmarks.contains(line.id) { bookmarks.remove(line.id) }
@@ -125,8 +164,9 @@ struct EnhancedLogViewer: View {
                                 if bookmarks.isEmpty { bookmarksOnly = false }
                             }.id(line.id)
                         }
-                    }.padding(.vertical, 8)
+                    }.padding(.vertical, 8).hideScrollBars()
                 }
+                .scrollIndicators(.hidden)
                 .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .onAppear { if autoScroll, let id = lines.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
                 .onChange(of: lines.last?.id) { id in if autoScroll, let id { proxy.scrollTo(id, anchor: .bottom) } }
@@ -168,6 +208,7 @@ private struct LogLineView: View {
     let line: LogEntry
     let marked: Bool
     let toggle: () -> Void
+    @ViewState private var hovered = false
 
     private var color: Color {
         switch line.level {
@@ -178,19 +219,29 @@ private struct LogLineView: View {
         }
     }
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Button(action: toggle) {
-                HStack(spacing: 4) {
-                    Image(systemName: marked ? "bookmark.fill" : "bookmark").font(.system(size: 11))
-                    Text(String(line.number)).font(.system(size: 11, design: .monospaced))
+                HStack(spacing: 3) {
+                    if marked || hovered {
+                        Image(systemName: marked ? "bookmark.fill" : "bookmark").font(.system(size: 10))
+                    }
+                    Text(String(line.number)).font(.system(size: 11, design: .monospaced)).monospacedDigit()
                 }
-                .foregroundStyle(marked ? ModernTheme.warning : ModernTheme.textSecondary).frame(minWidth: 32, minHeight: 25)
-            }.buttonStyle(PressStyle()).accessibilityLabel(marked ? "移除书签" : "添加书签")
+                .foregroundStyle(marked ? ModernTheme.warning : ModernTheme.textTertiary)
+                .frame(minWidth: 30, minHeight: 22, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(cornerRadius: 6))
+            .accessibilityLabel(marked ? "移除书签" : "添加书签")
+            .help(marked ? "点击移除书签" : "点击添加书签")
             Text(verbatim: line.text.isEmpty ? " " : line.text)
                 .font(.system(size: 13, design: .monospaced)).foregroundStyle(color)
                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 10).padding(.vertical, 2)
-        .background(marked ? ModernTheme.warningBg : line.level == .error ? ModernTheme.dangerBg : .clear)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(marked ? ModernTheme.warningBg : line.level == .error ? ModernTheme.dangerBg : hovered ? ModernTheme.surfaceHover.opacity(0.6) : .clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 6)
+        .onHover { hovered = $0 }
     }
 }

@@ -114,7 +114,7 @@ struct ModernMainView: View {
             ), onEdit: { editing = project })
             .id(project.id)
         } else {
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: layout.gap) {
                     switch page {
                     case .dashboard:
@@ -123,20 +123,23 @@ struct ModernMainView: View {
                                       add: { store.importFolder() }, manual: manualAddProject, edit: { editing = $0 },
                                       external: { navigate(.external) })
                     case .external:
-                        ExternalList(store: store, open: openProject) { service in
+                        ExternalList(store: store, open: openProject, edit: { editing = $0 }) { service in
                             prepareEditor(URL(fileURLWithPath: service.directory), suggestion: service.suggestedCommand)
                         }
                     case .settings:
                         SettingsView(theme: $theme, seed: $seed, showUpdates: $showUpdates)
-                            .toggleStyle(DockSwitch()).font(.system(size: 17))
+                            .toggleStyle(DockSwitch()).font(.system(size: 16))
                             .focused($focus, equals: .update)
                     }
                 }
                 .frame(maxWidth: layout.maxWidth)
                 .padding(.horizontal, layout.margin).padding(.top, 6)
-                .padding(.bottom, layout.phone ? 98 : 28)
+                .padding(.bottom, layout.phone ? 104 : 28)
                 .frame(maxWidth: .infinity)
-            }.id(page)
+                .hideScrollBars()
+            }
+            .scrollIndicators(.hidden)
+            .id(page)
         }
     }
 
@@ -172,21 +175,24 @@ struct ModernMainView: View {
             }
         }
         .font(.system(size: 24, weight: .bold))
-        .frame(maxWidth: layout.maxWidth).frame(height: 54)
+        .frame(maxWidth: layout.maxWidth).frame(height: 48)
         .padding(.horizontal, layout.margin)
-        .padding(.top, layout.phone ? 27 : layout.expanded ? 17 : 29)
-        .padding(.bottom, layout.compact ? 3 : 8)
+        .padding(.top, 28)
+        .padding(.bottom, 8)
     }
 
     private func addMenu(iconOnly: Bool) -> some View {
         NativeMenuButton(items: [
-            MenuAction(title: "扫描项目目录…") { store.importFolder() },
-            MenuAction(title: "手动添加项目…") { manualAddProject() }
+            MenuAction(title: "扫描项目目录…", icon: "folder.badge.plus") { store.importFolder() },
+            MenuAction(title: "手动添加项目…", icon: "plus.square") { manualAddProject() }
         ], style: ModernButtonStyle(variant: .secondary, size: iconOnly ? .medium : .small),
-                         accessibilityTitle: "添加项目") {
-            HStack(spacing: 6) {
+                         alignment: .trailing, accessibilityTitle: "添加项目") {
+            HStack(spacing: 5) {
                 Image(systemName: "plus")
-                if !iconOnly { Text("添加项目") }
+                if !iconOnly {
+                    Text("添加项目")
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).opacity(0.75)
+                }
             }
         }
     }
@@ -195,7 +201,7 @@ struct ModernMainView: View {
         VStack(spacing: 4) {
             HStack(spacing: 8) {
                 if layout.expanded {
-                    Image(systemName: "terminal.fill").font(.system(size: 24)).foregroundStyle(ModernTheme.primary)
+                    Image(systemName: "terminal.fill").font(.system(size: 22)).foregroundStyle(ModernTheme.primary)
                     Text("DevDock").font(.system(size: 19, weight: .bold))
                     Spacer(minLength: 0)
                 }
@@ -204,11 +210,11 @@ struct ModernMainView: View {
                         withAnimation(reduced ? nil : .easeInOut(duration: 0.25)) { collapsed.toggle() }
                     }
                 } else {
-                    Image(systemName: "terminal.fill").font(.system(size: 24)).foregroundStyle(ModernTheme.primary)
+                    Image(systemName: "terminal.fill").font(.system(size: 22)).foregroundStyle(ModernTheme.primary)
                 }
             }
             .padding(.horizontal, layout.expanded ? 18 : 0)
-            .frame(height: 54).padding(.top, 30).padding(.bottom, 7)
+            .frame(height: 48).padding(.top, 28).padding(.bottom, 8)
             navButton(.dashboard, layout)
             navButton(.external, layout)
             if layout.expanded {
@@ -218,19 +224,20 @@ struct ModernMainView: View {
                     Text("\(store.projects.count)").monospacedDigit()
                 }
                 .font(.system(size: 13, weight: .semibold)).foregroundStyle(ModernTheme.textSecondary)
-                .padding(.horizontal, 23).padding(.top, 22).padding(.bottom, 4)
+                .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 4)
                 List {
                     ForEach(matching) { item in
                         sidebarProject(item)
+                            .hideScrollBars()
                             .listRowSeparator(.hidden).listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
+                            .listRowInsets(EdgeInsets(top: 1, leading: 2, bottom: 1, trailing: 2))
                             .moveDisabled(!searchText.isEmpty)
                     }
                     .onMove { indices, destination in
                         if searchText.isEmpty { store.moveProjects(from: indices, to: destination) }
                     }
                 }
-                .listStyle(.plain).scrollContentBackground(.hidden)
+                .listStyle(.plain).scrollContentBackground(.hidden).scrollIndicators(.hidden)
                 .environment(\.defaultMinListRowHeight, 44)
             } else {
                 Spacer()
@@ -240,13 +247,13 @@ struct ModernMainView: View {
         .frame(width: layout.rail)
         .frame(maxHeight: .infinity)
         .background(ModernTheme.sidebar)
-        .overlay(alignment: .trailing) { Rectangle().fill(ModernTheme.border).frame(width: 1) }
+        .overlay(alignment: .trailing) { Rectangle().fill(ModernTheme.border.opacity(0.45)).frame(width: 0.5) }
     }
 
     private func sidebarProject(_ item: Project) -> some View {
         Button { openProject(item, false) } label: {
             HStack(spacing: 10) {
-                Image(systemName: "folder").font(.system(size: 16))
+                Image(systemName: "folder").font(.system(size: 16)).frame(width: 22)
                 Text(item.name).font(.system(size: 14, weight: selected == item.id ? .semibold : .regular)).lineLimit(1)
                 Spacer(minLength: 0)
                 if store.isActive(item) || store.notices[item.id] != nil {
@@ -254,10 +261,10 @@ struct ModernMainView: View {
                         .font(.system(size: 9)).foregroundStyle(store.notices[item.id] == nil ? ModernTheme.success : ModernTheme.danger)
                 }
             }
-            .padding(.horizontal, 14).frame(height: 44)
+            .padding(.leading, 14).padding(.trailing, 12).frame(height: 44)
             .modifier(NavigationBackground(selected: selected == item.id))
         }
-        .buttonStyle(PressStyle()).help("\(item.name) · \(store.status(item))")
+        .buttonStyle(PressStyle(cornerRadius: 14)).help("\(item.name) · \(store.status(item))")
         .accessibilityValue(store.status(item)).focused($focus, equals: .project(item.id))
         .contextMenu {
             Button(store.isActive(item) ? "停止项目" : "启动项目") {
@@ -284,7 +291,7 @@ struct ModernMainView: View {
         let active = selected == nil && page == target
         return Button { navigate(target) } label: {
             HStack(spacing: 10) {
-                Image(systemName: target.icon).font(.system(size: 19, weight: .medium)).frame(width: 22)
+                Image(systemName: target.icon).font(.system(size: 18, weight: .medium)).frame(width: 22)
                 if layout.expanded {
                     Text(target.rawValue).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
@@ -294,34 +301,42 @@ struct ModernMainView: View {
                     }
                 }
             }
-            .padding(.horizontal, layout.expanded ? 13 : 0)
-            .frame(maxWidth: .infinity).frame(height: 46)
+            .padding(.leading, layout.expanded ? 14 : 0).padding(.trailing, layout.expanded ? 12 : 0)
+            .frame(maxWidth: .infinity).frame(height: 44)
             .modifier(NavigationBackground(selected: active))
         }
-        .buttonStyle(PressStyle()).padding(.horizontal, 10)
+        .buttonStyle(PressStyle(cornerRadius: 14)).padding(.horizontal, 10)
         .help(target.rawValue).accessibilityLabel(target.rawValue).accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var dock: some View {
-        HStack(spacing: 4) {
-            ForEach(WorkspacePage.allCases, id: \.self) { target in
-                let active = page == target && selected == nil
-                Button { navigate(target) } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: target.icon).font(.system(size: 28)).frame(height: 29)
-                        Text(target.rawValue).font(.system(size: 10, weight: .semibold))
+        ZStack(alignment: .bottom) {
+            LinearGradient(colors: [ModernTheme.background.opacity(0), ModernTheme.background.opacity(0.92), ModernTheme.background],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 94)
+                .allowsHitTesting(false)
+            HStack(spacing: 4) {
+                ForEach(WorkspacePage.allCases, id: \.self) { target in
+                    let active = page == target && selected == nil
+                    Button { navigate(target) } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: target.icon).font(.system(size: 20, weight: .medium)).frame(height: 24)
+                            Text(target.rawValue).font(.system(size: 10, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity).frame(height: 52)
+                        .background(active ? ModernTheme.primarySoft : .clear, in: RoundedRectangle(cornerRadius: 23, style: .continuous))
+                        .foregroundStyle(active ? ModernTheme.primary : ModernTheme.textSecondary)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity).frame(height: 52)
-                    .background(active ? ModernTheme.primarySoft : .clear, in: RoundedRectangle(cornerRadius: 23, style: .continuous))
-                    .foregroundStyle(active ? ModernTheme.primary : ModernTheme.textSecondary)
-                    .contentShape(Rectangle())
+                    .buttonStyle(PressStyle(cornerRadius: 23)).accessibilityAddTraits(active ? .isSelected : [])
                 }
-                .buttonStyle(PressStyle()).accessibilityAddTraits(active ? .isSelected : [])
             }
+            .padding(5).frame(maxWidth: 360)
+            .background(Capsule().fill(ModernTheme.surface)
+                .overlay(Capsule().strokeBorder(ModernTheme.border.opacity(0.35), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.16), radius: 16, y: 6))
+            .padding(.horizontal, 22).padding(.bottom, 14)
         }
-        .padding(5).frame(maxWidth: 360)
-        .background(Capsule().fill(ModernTheme.surface).shadow(color: .black.opacity(0.18), radius: 16, y: 6))
-        .padding(.horizontal, 22).padding(.bottom, 14)
     }
 
     private func navigate(_ destination: WorkspacePage) {
@@ -355,9 +370,13 @@ private struct NavigationBackground: ViewModifier {
     func body(content: Content) -> some View {
         content.foregroundStyle(selected ? ModernTheme.textPrimary : ModernTheme.textSecondary)
             .background(selected ? ModernTheme.selected : hovering ? ModernTheme.surfaceSubtle : .clear,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(alignment: .leading) {
-                if selected { Capsule().fill(ModernTheme.accent).frame(width: 4, height: 21) }
+                if selected {
+                    Capsule().fill(ModernTheme.accent)
+                        .frame(width: 3, height: 18)
+                        .padding(.leading, 4)
+                }
             }
             .contentShape(Rectangle()).onHover { hovering = $0 }
     }
@@ -369,27 +388,47 @@ struct SettingsView: View {
     @Binding var showUpdates: Bool
     @AppStorage("showTrends") private var showTrends = true
     @AppStorage("followLogs") private var follow = true
+    @ViewState private var hoverUpdates = false
+
+    private func rowLabel(_ title: String, icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 16, weight: .medium))
+                .foregroundStyle(ModernTheme.primary)
+                .frame(width: 22)
+            Text(title)
+        }
+    }
 
     var body: some View {
         DockCard {
-            VStack(alignment: .leading, spacing: 16) {
-                Label("外观", systemImage: "circle.lefthalf.filled")
+            VStack(alignment: .leading, spacing: 14) {
+                rowLabel("外观", icon: "circle.lefthalf.filled")
                 SegmentGroup(options: ThemeMode.allCases, selection: $theme, label: { $0.rawValue })
-                Label("主题色", systemImage: "paintpalette")
+                rowLabel("主题色", icon: "paintpalette").padding(.top, 2)
                 SegmentGroup(options: Seed.allCases, selection: $seed, label: { $0.rawValue })
-                Toggle(isOn: $showTrends) { Label("显示趋势曲线", systemImage: "chart.xyaxis.line") }
+                Toggle(isOn: $showTrends) { rowLabel("显示趋势曲线", icon: "chart.xyaxis.line") }
+                    .padding(.top, 2)
             }
         }
         DockCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(isOn: $follow) { Label("日志自动跟随", systemImage: "arrow.down.to.line") }
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $follow) { rowLabel("日志自动跟随", icon: "arrow.down.to.line") }
+                Rectangle().fill(ModernTheme.border.opacity(0.35)).frame(height: 0.5).padding(.vertical, 2)
                 Button { showUpdates = true } label: {
                     HStack {
-                        Label("检查更新", systemImage: "arrow.down.circle")
+                        rowLabel("检查更新", icon: "arrow.down.circle")
                         Spacer()
-                        Image(systemName: "chevron.right")
-                    }.frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(PressStyle())
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ModernTheme.textTertiary)
+                    }
+                    .padding(.horizontal, 8).frame(minHeight: 44)
+                    .background(hoverUpdates ? ModernTheme.surfaceSubtle : .clear,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle(cornerRadius: 12))
+                .padding(.horizontal, -8)
+                .onHover { hoverUpdates = $0 }
             }
         }
     }
@@ -399,22 +438,57 @@ private struct ConfirmationPanel: View {
     let confirmation: StopConfirmation
     let size: CGSize
     @Environment(\.dismiss) private var dismiss
+
+    private var needsScroll: Bool {
+        confirmation.details.count > 260 || confirmation.details.components(separatedBy: "\n").count > 6
+    }
+
+    private var detailsContent: some View {
+        Text(confirmation.details)
+            .font(.system(size: 13, design: .monospaced))
+            .lineSpacing(3)
+            .foregroundStyle(ModernTheme.textSecondary)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(confirmation.title).font(.system(size: 19, weight: .semibold))
-                .lineLimit(2).truncationMode(.middle).help(confirmation.title)
-            ScrollView {
-                Text(confirmation.details).font(.system(size: 14)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(height: min(180, size.height * 0.36))
-            HStack {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(ModernTheme.danger)
+                    .frame(width: 36, height: 36)
+                    .background(ModernTheme.dangerBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Text(confirmation.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(3).truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(confirmation.title)
+            }
+            Group {
+                if needsScroll {
+                    ScrollView(.vertical, showsIndicators: false) { detailsContent.padding(14).hideScrollBars() }
+                        .scrollIndicators(.hidden)
+                        .frame(height: min(180, size.height * 0.36))
+                } else {
+                    detailsContent.padding(14)
+                }
+            }
+            .background(ModernTheme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            HStack(spacing: 10) {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                    .buttonStyle(ModernButtonStyle(variant: .secondary))
-                Button("确认停止") { dismiss(); confirmation.action() }.buttonStyle(ModernButtonStyle(variant: .danger))
+                    .buttonStyle(ModernButtonStyle(variant: .secondary, size: .small))
+                Button("确认停止") { dismiss(); confirmation.action() }
+                    .buttonStyle(ModernButtonStyle(variant: .danger, size: .small))
             }
         }
-        .padding(22).frame(width: min(460, size.width - 12))
-        .foregroundStyle(ModernTheme.textPrimary).background(ModernTheme.surface)
+        .padding(22)
+        .frame(width: min(440, max(300, size.width - 16)))
+        .foregroundStyle(ModernTheme.textPrimary)
+        .background(ModernTheme.surface)
+        .tint(ModernTheme.primary)
     }
 }
